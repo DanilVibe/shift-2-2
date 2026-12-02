@@ -45,7 +45,7 @@ function auth(){return { 'Content-Type':'application/json','Authorization':'tma 
 async function load(){
  const y=shown.getFullYear(),m=shown.getMonth()+1;
  document.getElementById('month').textContent=months[shown.getMonth()]+' '+y;
- const r=await fetch(`/api/calendar?year=${y}&month=${m}`,{headers:auth()});
+ const const r=await fetch(`/api/calendar?year=${y}&month=${m}`,{headers:auth()});
  if(!r.ok){document.getElementById('calendar').innerHTML='<div style="grid-column:1/-1;color:#ffaaaa">Откройте календарь кнопкой в Telegram после запуска бота.</div>';return}
  const data=await r.json(); const box=document.getElementById('calendar');box.innerHTML='';
  ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(x=>{let e=document.createElement('div');e.className='dow';e.textContent=x;box.append(e)});
@@ -57,12 +57,12 @@ async function load(){
   let kind=d.extra||d.base;e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="tag">${icons[kind]}</span>`;
   e.title=labels[d.base]+(d.extra?' + '+labels[d.extra]:'');e.onclick=()=>openModal(d.date,d.base,d.extra);box.append(e);
  });
- const sr=await fetch(`/api/stats?year=${y}&month=${m}`,{headers:auth()});if(sr.ok){let s=await sr.json();document.getElementById('stats').innerHTML=
+ const const sr=await fetch(`/api/stats?year=${y}&month=${m}`,{headers:auth()});
   [['Дни','day'],['Ночи','night'],['Отсыпные','recovery'],['Выходные','off'],['Доп. ночи','extra_night'],['Доп. дни','extra_day']].map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('')}
 }
 function move(n){shown.setMonth(shown.getMonth()+n);load()}
 function openModal(d,b,x){selected=d;document.getElementById('picked').textContent=d+' · '+labels[b]+(x?' · '+labels[x]:'');document.getElementById('modal').style.display='flex'}
 function closeModal(){document.getElementById('modal').style.display='none'}
-async function save(kind){let r=await fetch('/api/shift',{method:'POST',headers:auth(),body:JSON.stringify({date:selected,kind})});if(!r.ok){alert('Не удалось сохранить. Откройте приложение через Telegram.');return}closeModal();load()}
+async function save(kind){let const r=await fetch('/api/shift',{method:'POST',headers:auth(),body:JSON.stringify({date:selected,kind})});
 load();
 </script></body></html>
