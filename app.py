@@ -28,6 +28,36 @@ OVERRIDES = {"day", "night", "recovery", "off"}   # ручная замена о
 EXTRAS = {"extra_day", "extra_night"}             # дополнительные смены
 ALLOWED = OVERRIDES | EXTRAS | {"reset"}
 
+# Продукция: баллы = сделанные кг / план смены * 4
+POINTS_PER_PLAN = 4
+PRESETS = {
+    "daezh":   {"name": "Даеж", "plan": 16000, "items": [{"key": "a", "name": "Даеж", "kg": 300}]},
+    "candy35": {"name": "Конфеты 35", "plan": 13900, "items": [{"key": "a", "name": "Конфеты 35", "kg": 288}]},
+    "mix":     {"name": "1,5 кг + 4 кг", "plan": 13900,
+                "items": [{"key": "a", "name": "1,5 кг", "kg": 240}, {"key": "b", "name": "4 кг", "kg": 288}]},
+    "k15":     {"name": "1,5 кг всю смену", "plan": 13900, "items": [{"key": "a", "name": "1,5 кг", "kg": 240}]},
+}
+
+
+def calc_prod(preset: str, plan: float, pallets: dict):
+    kg = sum(float(pallets.get(i["key"], 0) or 0) * i["kg"] for i in PRESETS[preset]["items"])
+    points = round(kg / plan * POINTS_PER_PLAN, 2) if plan > 0 else 0.0
+    return round(kg, 1), points
+
+
+async def load_prod(db, user_id: int, first: date, last: date) -> dict:
+    cur = await db.execute(
+        "SELECT shift_date, preset, plan_kg, pallets FROM production "
+        "WHERE user_id=? AND shift_date BETWEEN ? AND ?", (user_id, first.isoformat(), last.isoformat()))
+    out = {}
+    for sd, pr, plan, pj in await cur.fetchall():
+        if pr not in PRESETS:
+            continue
+        pal = json.loads(pj or "{}")
+        kg, pts = calc_prod(pr, plan, pal)
+        out[sd] = {"preset": pr, "name": PRESETS[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
+    return out
+
 bot = Bot(BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
 
@@ -38,6 +68,10 @@ async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""CREATE TABLE IF NOT EXISTS shifts (
             user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
+            PRIMARY KEY(user_id, shift_date))""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS production (
+            user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
+            plan_kg REAL NOT NULL, pallets TEXT NOT NULL,
             PRIMARY KEY(user_id, shift_date))""")
         await db.commit()
     log.info("DB: %s", os.path.abspath(DB_PATH))
@@ -153,6 +187,7 @@ async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
             "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?",
             (user_id, first.isoformat(), last.isoformat()))
         saved = {r[0]: r[1] for r in await cur.fetchall()}
+        prod = await load_prod(db, user_id, first, last)
     days, d = [], first
     while d <= last:
         iso, auto = d.isoformat(), base_shift(d)
@@ -162,6 +197,7 @@ async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
             "auto": auto,                                   # смена по циклу
             "base": kind if kind in OVERRIDES else auto,    # что показываем
             "extra": kind if kind in EXTRAS else None,
+            "prod": prod.get(iso),
         })
         d += timedelta(days=1)
     return {"year": year, "month": month, "days": days}
@@ -194,6 +230,7 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
             "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?",
             (user_id, first.isoformat(), last.isoformat()))
         saved = {r[0]: r[1] for r in await cur.fetchall()}
+        prod = await load_prod(db, user_id, first, last)
     counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
     d = first
     while d <= last:
@@ -202,4 +239,47 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
         if kind in EXTRAS:
             counts[kind] += 1
         d += timedelta(days=1)
+    counts["points"] = round(sum(p["points"] for p in prod.values()), 2)
+    counts["kg"] = round(sum(p["kg"] for p in prod.values()))
     return counts
+
+
+class ProdUpdate(BaseModel):
+    date: str
+    preset: str          # ключ из PRESETS или "none" (удалить)
+    plan_kg: float = 0
+    pallets: dict = {}
+
+
+@app.get("/api/presets")
+async def presets():
+    return PRESETS
+
+
+@app.post("/api/production")
+async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user)):
+    try:
+        d = date.fromisoformat(payload.date)
+    except ValueError:
+        raise HTTPException(400, "Неверная дата")
+    async with aiosqlite.connect(DB_PATH) as db:
+        if payload.preset == "none":
+            await db.execute("DELETE FROM production WHERE user_id=? AND shift_date=?", (user_id, d.isoformat()))
+        else:
+            if payload.preset not in PRESETS:
+                raise HTTPException(400, "Неизвестная продукция")
+            if not (0 < payload.plan_kg <= 1_000_000):
+                raise HTTPException(400, "Неверный план")
+            clean = {}
+            for i in PRESETS[payload.preset]["items"]:
+                try:
+                    v = float(payload.pallets.get(i["key"], 0) or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "Неверное число поддонов")
+                if not 0 <= v <= 10000:
+                    raise HTTPException(400, "Неверное число поддонов")
+                clean[i["key"]] = v
+            await db.execute("INSERT OR REPLACE INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?)",
+                             (user_id, d.isoformat(), payload.preset, payload.plan_kg, json.dumps(clean)))
+        await db.commit()
+    return {"ok": True}
