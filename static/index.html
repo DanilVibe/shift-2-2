@@ -1,68 +1,150 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>SHIFT 2/2</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>SHIFT 2/2</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:dark;--bg:#10151f;--card:#1b2432;--muted:#9aa8bb;--text:#f4f7fb;--accent:#6da8ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,-apple-system,sans-serif;padding:16px}
-header{display:flex;align-items:center;justify-content:space-between;margin:6px 0 18px}
-h1{font-size:22px;margin:0}.nav{display:flex;gap:8px}.nav button,.action{border:0;border-radius:12px;background:var(--card);color:var(--text);padding:10px 14px;font-size:17px}
-.month{font-size:20px;font-weight:700;text-align:center;flex:1}
-.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.dow{text-align:center;color:var(--muted);font-size:12px;padding:7px 0}
-.day{min-height:62px;border-radius:12px;background:var(--card);padding:7px 2px;text-align:center;border:1px solid transparent;cursor:pointer}
-.day.empty{background:transparent}.num{font-size:14px}.tag{display:block;font-size:10px;margin-top:5px;font-weight:700}
-.day.dayShift{background:#4b3b20}.day.night{background:#203c62}.day.recovery{background:#40315b}.day.off{background:#203f36}
-.day.extra{border:2px solid #e8c45b}.day.today{outline:2px solid var(--accent)}
-.legend{display:flex;flex-wrap:wrap;gap:10px;color:var(--muted);font-size:12px;margin:16px 0}
-.panel{background:var(--card);padding:14px;border-radius:14px;margin-top:14px}
-.panel h2{font-size:16px;margin:0 0 10px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.stat{background:#111a27;border-radius:10px;padding:9px;text-align:center;font-size:12px;color:var(--muted)}.stat b{display:block;color:var(--text);font-size:18px;margin-top:3px}
-#modal{display:none;position:fixed;inset:0;background:#0009;align-items:end;padding:14px}
-.sheet{background:var(--card);border-radius:18px;padding:18px;width:100%}.sheet h3{margin:0 0 14px}
-.sheet button{display:block;width:100%;margin:8px 0;padding:14px;border:0;border-radius:12px;background:#2b394d;color:white;font-size:16px}
-.note{color:var(--muted);font-size:12px;line-height:1.5;margin-top:14px}
-</style></head>
+:root{color-scheme:dark;--bg:#0e1420;--card:#18212f;--card2:#222d3f;--muted:#8e9bb0;--text:#f3f6fb;--accent:#5b9dff;--gold:#f0c35a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;max-width:100%;overflow-x:hidden}
+body{background:linear-gradient(180deg,#0b1220,#141a24);min-height:100vh;color:var(--text);
+ font:16px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+ padding:calc(14px + env(safe-area-inset-top)) 12px calc(24px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
+.month{flex:1;text-align:center;font-size:18px;font-weight:700;min-width:0}
+.nav{border:0;border-radius:12px;background:var(--card);color:var(--text);width:44px;height:44px;font-size:22px}
+.nav:active,.sheet button:active{opacity:.6}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.dow{text-align:center;color:var(--muted);font-size:12px;padding:4px 0}
+.day{height:58px;border-radius:12px;background:var(--card);border:2px solid transparent;
+ display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:0;color:var(--text);font:inherit}
+.day.empty{background:transparent;pointer-events:none}
+.num{font-size:14px;font-weight:600}.ico{font-size:17px;line-height:1}
+.day.day{background:#4a3a1f}.day.night{background:#1e3a63}.day.recovery{background:#3d2f58}.day.off{background:#1e3f35}
+.day.extra{border-color:var(--gold)}.day.today{box-shadow:0 0 0 2px var(--accent)}
+.day.today .num{color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:12px;margin:14px 2px}
+.panel{background:var(--card);padding:14px;border-radius:16px}
+.panel h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stat{background:#101826;border-radius:12px;padding:10px 4px;text-align:center;font-size:12px;color:var(--muted)}
+.stat b{display:block;color:var(--text);font-size:20px;margin-top:3px}
+.err{grid-column:1/-1;color:#ffb4b4;background:#3a1d22;border-radius:12px;padding:12px;font-size:14px}
+#modal{display:none;position:fixed;inset:0;background:#000a;align-items:flex-end;z-index:5}
+.sheet{background:var(--card);border-radius:22px 22px 0 0;padding:18px 14px calc(16px + env(safe-area-inset-bottom));width:100%}
+.sheet h3{margin:0 0 4px;font-size:18px;text-align:center}
+.sheet p{margin:0 0 12px;text-align:center;color:var(--muted);font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sheet button{width:100%;padding:15px 6px;border:0;border-radius:14px;background:var(--card2);color:var(--text);font-size:16px}
+.sheet .gold{background:#4a3f1c;color:#ffe29a}
+.sheet .wide{grid-column:1/-1}
+.sheet .ghost{background:transparent;color:var(--muted)}
+.note{color:var(--muted);font-size:12px;line-height:1.5;margin:14px 2px 0}
+</style>
+</head>
 <body>
-<header><h1>SHIFT 2/2</h1><div class="nav"><button onclick="move(-1)">‹</button><button onclick="move(1)">›</button></div></header>
-<div class="month" id="month"></div>
+<header>
+ <h1>SHIFT 2/2</h1>
+ <button class="nav" id="prev" aria-label="Предыдущий месяц">‹</button>
+ <div class="month" id="month"></div>
+ <button class="nav" id="next" aria-label="Следующий месяц">›</button>
+</header>
 <div class="grid" id="calendar"></div>
-<div class="legend">🌞 День · 🌙 Ночь · 😴 Отсыпной · 🟢 Выходной · ⭐ Доп. смена</div>
-<div class="panel"><h2>Статистика за месяц</h2><div class="stats" id="stats"></div></div>
-<div class="note">Основной цикл зафиксирован: 3 декабря 2026 — день, 4 декабря — ночь, 5 декабря — отсыпной, 6 декабря — выходной. Дополнительные смены не сдвигают цикл.</div>
-<div id="modal"><div class="sheet"><h3 id="picked"></h3>
-<button onclick="save('extra_night')">🌙 Добавить дополнительную ночь</button>
-<button onclick="save('extra_day')">🌞 Добавить дополнительный день</button>
-<button onclick="save('reset')">↩ Убрать дополнительную смену</button>
-<button onclick="closeModal()">Закрыть</button></div></div>
+<div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
+<div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
+<div class="note">Цикл: 3 декабря 2026 — день, 4 — ночь, 5 — отсыпной, 6 — выходной, дальше по кругу. Правки отдельных дней и доп. смены цикл не сдвигают.</div>
+
+<div id="modal"><div class="sheet">
+ <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
+ <div class="row">
+  <button data-k="day">☀️ День</button><button data-k="night">🌙 Ночь</button>
+  <button data-k="recovery">😴 Отсыпной</button><button data-k="off">🟢 Выходной</button>
+  <button class="gold" data-k="extra_day">⭐☀️ Доп. день</button><button class="gold" data-k="extra_night">⭐🌙 Доп. ночь</button>
+  <button class="wide" id="resetBtn" data-k="reset">↩ Вернуть по циклу / убрать доп. смену</button>
+  <button class="wide ghost" id="closeBtn">Закрыть</button>
+ </div>
+</div></div>
+
 <script>
-const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
-let shown=new Date(); shown.setDate(1); let selected='';
-const months=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
-const labels={day:'День',night:'Ночь',recovery:'Отсыпной',off:'Выходной',extra_night:'Доп. ночь',extra_day:'Доп. день'};
-const icons={day:'🌞',night:'🌙',recovery:'😴',off:'🟢',extra_night:'⭐🌙',extra_day:'⭐🌞'};
-function auth(){return { 'Content-Type':'application/json','Authorization':'tma '+(tg?.initData||'') }}
-async function load(){
- const y=shown.getFullYear(),m=shown.getMonth()+1;
- document.getElementById('month').textContent=months[shown.getMonth()]+' '+y;
- const const r=await fetch(`/api/calendar?year=${y}&month=${m}`,{headers:auth()});
- if(!r.ok){document.getElementById('calendar').innerHTML='<div style="grid-column:1/-1;color:#ffaaaa">Откройте календарь кнопкой в Telegram после запуска бота.</div>';return}
- const data=await r.json(); const box=document.getElementById('calendar');box.innerHTML='';
- ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(x=>{let e=document.createElement('div');e.className='dow';e.textContent=x;box.append(e)});
- let offset=(new Date(y,m-1,1).getDay()+6)%7;
- for(let i=0;i<offset;i++){let e=document.createElement('div');e.className='day empty';box.append(e)}
- const today=new Date().toISOString().slice(0,10);
- data.days.forEach(d=>{
-  let e=document.createElement('div');e.className='day '+d.base+(d.date===today?' today':'')+(d.extra?' extra':'');
-  let kind=d.extra||d.base;e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="tag">${icons[kind]}</span>`;
-  e.title=labels[d.base]+(d.extra?' + '+labels[d.extra]:'');e.onclick=()=>openModal(d.date,d.base,d.extra);box.append(e);
- });
- const const sr=await fetch(`/api/stats?year=${y}&month=${m}`,{headers:auth()});
-  [['Дни','day'],['Ночи','night'],['Отсыпные','recovery'],['Выходные','off'],['Доп. ночи','extra_night'],['Доп. дни','extra_day']].map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('')}
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const MONTHS_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+const LABELS={day:'День',night:'Ночь',recovery:'Отсыпной',off:'Выходной',extra_day:'Доп. день',extra_night:'Доп. ночь'};
+const ICONS={day:'☀️',night:'🌙',recovery:'😴',off:'🟢',extra_day:'⭐☀️',extra_night:'⭐🌙'};
+const STATS=[['☀️ Дни','day'],['🌙 Ночи','night'],['😴 Отсыпные','recovery'],['🟢 Выходные','off'],['⭐☀️ Доп. дни','extra_day'],['⭐🌙 Доп. ночи','extra_night']];
+const $=id=>document.getElementById(id);
+let year=new Date().getFullYear(), month=new Date().getMonth()+1, selected=null, busy=false;
+
+const pad=n=>String(n).padStart(2,'0');
+const localISO=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':'tma '+((tg&&tg.initData)||'')}});
+  if(!r.ok){
+    let msg='Ошибка сервера ('+r.status+')';
+    try{const j=await r.json(); if(j.detail) msg=typeof j.detail==='string'?j.detail:JSON.stringify(j.detail)}catch(e){}
+    throw new Error(msg);
+  }
+  return r.json();
 }
-function move(n){shown.setMonth(shown.getMonth()+n);load()}
-function openModal(d,b,x){selected=d;document.getElementById('picked').textContent=d+' · '+labels[b]+(x?' · '+labels[x]:'');document.getElementById('modal').style.display='flex'}
-function closeModal(){document.getElementById('modal').style.display='none'}
-async function save(kind){let const r=await fetch('/api/shift',{method:'POST',headers:auth(),body:JSON.stringify({date:selected,kind})});
+function showError(e){
+  $('calendar').innerHTML='';
+  const d=document.createElement('div');d.className='err';d.textContent=e.message||String(e);$('calendar').append(d);
+  $('stats').innerHTML='';
+}
+
+async function load(){
+  $('month').textContent=MONTHS[month-1]+' '+year;
+  $('statsTitle').textContent='Статистика: '+MONTHS[month-1].toLowerCase()+' '+year;
+  try{
+    const [cal,st]=await Promise.all([api(`/api/calendar?year=${year}&month=${month}`),api(`/api/stats?year=${year}&month=${month}`)]);
+    render(cal.days); renderStats(st);
+  }catch(e){showError(e)}
+}
+function render(days){
+  const box=$('calendar'); box.innerHTML='';
+  ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(x=>{const e=document.createElement('div');e.className='dow';e.textContent=x;box.append(e)});
+  const offset=(new Date(year,month-1,1).getDay()+6)%7;
+  for(let i=0;i<offset;i++){const e=document.createElement('div');e.className='day empty';box.append(e)}
+  const today=localISO(new Date());
+  days.forEach(d=>{
+    const e=document.createElement('button');
+    e.className='day '+d.base+(d.extra?' extra':'')+(d.date===today?' today':'');
+    e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="ico">${ICONS[d.extra||d.base]}</span>`;
+    e.onclick=()=>openModal(d);
+    box.append(e);
+  });
+}
+function renderStats(s){
+  $('stats').innerHTML=STATS.map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('');
+}
+function move(n){
+  month+=n; if(month<1){month=12;year--} if(month>12){month=1;year++}
+  load();
+}
+function openModal(d){
+  selected=d;
+  const [y,m,dd]=d.date.split('-').map(Number);
+  $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
+  $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
+  $('modal').style.display='flex';
+}
+function closeModal(){$('modal').style.display='none'}
+async function save(kind){
+  if(busy||!selected)return; busy=true;
+  try{await api('/api/shift',{method:'POST',body:JSON.stringify({date:selected.date,kind})}); closeModal(); await load()}
+  catch(e){closeModal(); showError(e)}
+  finally{busy=false}
+}
+$('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
+$('closeBtn').onclick=closeModal;
+$('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
+document.querySelectorAll('.sheet [data-k]').forEach(b=>b.onclick=()=>save(b.dataset.k));
 load();
-</script></body></html>
+</script>
+</body>
+</html>
