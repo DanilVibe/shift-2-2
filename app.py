@@ -6,7 +6,8 @@ from urllib.parse import parse_qsl
 import aiosqlite
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
+from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp,
+                           Message, ReplyKeyboardRemove, WebAppInfo)
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -94,6 +95,12 @@ class ShiftUpdate(BaseModel):
 async def lifespan(app: FastAPI):
     await init_db()
     task = None
+    if bot and APP_URL.startswith("https://"):
+        try:  # синяя кнопка меню слева от поля ввода
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                text="График", web_app=WebAppInfo(url=APP_URL)))
+        except Exception as e:
+            log.warning("menu button: %s", e)
     if bot:
         # handle_signals=False — иначе aiogram перехватывает сигналы uvicorn
         task = asyncio.create_task(dp.start_polling(bot, handle_signals=False, close_bot_session=False))
@@ -118,11 +125,14 @@ async def start(message: Message):
     if not APP_URL.startswith("https://"):
         await message.answer("Приложение не настроено: APP_URL должен начинаться с https://")
         return
-    kb = ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="📅 Открыть мой график", web_app=WebAppInfo(url=APP_URL))]],
-        resize_keyboard=True)
+    # Важно: только inline-кнопка (или кнопка меню) передаёт подписанный initData.
+    # Кнопка обычной клавиатуры (ReplyKeyboard) initData НЕ передаёт.
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📅 Открыть мой график", web_app=WebAppInfo(url=APP_URL))]])
     await message.answer("Привет! Это твой календарь SHIFT 2/2.\n"
-                         "Цикл: ☀️ день → 🌙 ночь → 😴 отсыпной → 🟢 выходной.", reply_markup=kb)
+                         "Цикл: ☀️ день → 🌙 ночь → 😴 отсыпной → 🟢 выходной.",
+                         reply_markup=ReplyKeyboardRemove())  # убираем старую кнопку клавиатуры
+    await message.answer("Нажми, чтобы открыть:", reply_markup=kb)
 
 
 @app.get("/")
