@@ -23,7 +23,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:0;color:var(--text);font:inherit}
 .day.empty{background:transparent;pointer-events:none}
 .num{font-size:14px;font-weight:600}.ico{font-size:17px;line-height:1}
-.day.day{background:#4a3a1f}.day.night{background:#1e3a63}.day.recovery{background:#3d2f58}.day.off{background:#1e3f35}
+.day.s-day{background:#4a3a1f}.day.s-night{background:#1e3a63}.day.s-recovery,.day.s-off{background:#030406;border-color:#202938}
 .day.extra{border-color:var(--gold)}.day.today{box-shadow:0 0 0 2px var(--accent)}
 .day.today .num{color:var(--accent)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:12px;margin:14px 2px}
@@ -43,6 +43,22 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .sheet .wide{grid-column:1/-1}
 .sheet .ghost{background:transparent;color:var(--muted)}
 .note{color:var(--muted);font-size:12px;line-height:1.5;margin:14px 2px 0}
+
+#hello{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;text-align:center;padding:24px;
+ background:radial-gradient(circle at 50% 30%,#1d2f52,#070b14 72%);perspective:700px;transition:opacity .6s}
+#hello.hide{opacity:0;pointer-events:none}
+.orb{width:116px;height:116px;border-radius:50%;animation:float 3.2s ease-in-out infinite;
+ background:radial-gradient(circle at 32% 28%,#fff6d6,#f0c35a 34%,#b07a18 68%,#4a2f05);
+ box-shadow:0 34px 36px -8px #000c,inset -10px -14px 26px #0007}
+.hi{font-weight:900;color:#eaf2ff;line-height:1.1;font-size:30px;transform:rotateX(16deg) rotateY(-10deg);animation:tilt 4s ease-in-out infinite alternate;
+ text-shadow:1px 1px 0 #86adec,2px 2px 0 #7aa2e4,3px 3px 0 #6e96d8,4px 4px 0 #628acc,5px 5px 0 #567ec0,6px 6px 0 #4a72b4,7px 7px 0 #3e66a8,0 22px 28px #000b}
+.hi b{display:block;font-size:56px;margin:4px 0 2px}
+.hi small{display:block;font-size:20px;font-weight:800;margin-top:16px;color:#ffe0a0;
+ text-shadow:1px 1px 0 #b27d1e,2px 2px 0 #96691a,3px 3px 0 #7a5515,4px 4px 0 #5e4210,0 14px 18px #000b}
+.tap{color:#7f8da3;font-size:13px}
+@keyframes float{50%{transform:translateY(-12px)}}
+@keyframes tilt{to{transform:rotateX(8deg) rotateY(10deg)}}
+@media (prefers-reduced-motion:reduce){.orb,.hi{animation:none}}
 </style>
 </head>
 <body>
@@ -55,7 +71,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="grid" id="calendar"></div>
 <div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
-<div class="note">Цикл: 3 декабря 2026 — день, 4 — ночь, 5 — отсыпной, 6 — выходной, дальше по кругу. Правки отдельных дней и доп. смены цикл не сдвигают.</div>
+
 
 <div id="modal"><div class="sheet">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
@@ -68,6 +84,9 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  </div>
 </div></div>
 
+<div id="hello"><div class="orb"></div>
+ <div class="hi">Здравствуйте,<b>Данил</b><small>не забывайте отдыхать</small></div>
+ <div class="tap">Нажмите, чтобы продолжить</div></div>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
@@ -113,7 +132,7 @@ function render(days){
   const today=localISO(new Date());
   days.forEach(d=>{
     const e=document.createElement('button');
-    e.className='day '+d.base+(d.extra?' extra':'')+(d.date===today?' today':'');
+    e.className='day s-'+d.base+(d.extra?' extra':'')+(d.date===today?' today':'');
     e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="ico">${ICONS[d.extra||d.base]}</span>`;
     e.onclick=()=>openModal(d);
     box.append(e);
@@ -144,6 +163,8 @@ $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
 $('closeBtn').onclick=closeModal;
 $('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
 document.querySelectorAll('.sheet [data-k]').forEach(b=>b.onclick=()=>save(b.dataset.k));
+function closeHello(){const h=$('hello');if(!h)return;h.classList.add('hide');setTimeout(()=>h.remove(),700)}
+$('hello').onclick=closeHello; setTimeout(closeHello,3500);
 load();
 </script>
 </body>
