@@ -19,7 +19,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .nav:active,.sheet button:active{opacity:.6}
 .grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
 .dow{text-align:center;color:var(--muted);font-size:12px;padding:4px 0}
-.day{height:58px;border-radius:12px;background:var(--card);border:2px solid transparent;
+.day{height:64px;border-radius:12px;background:var(--card);border:2px solid transparent;
  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:0;color:var(--text);font:inherit}
 .day.empty{background:transparent;pointer-events:none}
 .num{font-size:14px;font-weight:600}.ico{font-size:17px;line-height:1}
@@ -59,6 +59,16 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 @keyframes float{50%{transform:translateY(-12px)}}
 @keyframes tilt{to{transform:rotateX(8deg) rotateY(10deg)}}
 @media (prefers-reduced-motion:reduce){.orb,.hi{animation:none}}
+.pt{font-size:10px;font-weight:700;color:var(--gold);height:11px;line-height:11px}
+.sheet{max-height:92vh;overflow-y:auto}
+.sheet button.on{background:#233a5c;outline:2px solid var(--accent)}
+.sheet button:disabled{opacity:.4}
+.field{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0;font-size:15px}
+.field small{color:var(--muted);font-size:12px}
+.field input{width:120px;background:#101826;border:1px solid #2b3850;border-radius:12px;color:var(--text);font-size:18px;padding:11px;text-align:right}
+.result{background:#101826;border-radius:14px;padding:12px;margin:12px 0;font-size:14px;color:var(--muted);line-height:1.6}
+.result b{color:var(--gold);font-size:24px}
+.stat.wide{grid-column:1/-1}.stat.wide b{color:var(--gold);font-size:24px;display:inline;margin-left:6px}
 </style>
 </head>
 <body>
@@ -73,14 +83,24 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div id="modal"><div class="sheet">
+<div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
  <div class="row">
   <button data-k="day">☀️ День</button><button data-k="night">🌙 Ночь</button>
   <button data-k="recovery">😴 Отсыпной</button><button data-k="off">🟢 Выходной</button>
   <button class="gold" data-k="extra_day">⭐☀️ Доп. день</button><button class="gold" data-k="extra_night">⭐🌙 Доп. ночь</button>
+  <button class="wide" id="prodBtn">📦 Продукция и баллы</button>
   <button class="wide" id="resetBtn" data-k="reset">↩ Вернуть по циклу / убрать доп. смену</button>
   <button class="wide ghost" id="closeBtn">Закрыть</button>
+ </div>
+</div>
+<div class="sheet" id="sheetProd" style="display:none">
+ <h3 id="prodTitle"></h3><p>Что делали в эту смену</p>
+ <div class="row" id="presetRow"></div>
+ <div id="prodForm"></div>
+ <div class="row">
+  <button class="gold wide" id="prodSave">Сохранить</button>
+  <button id="prodDel">Удалить</button><button id="prodBack">Назад</button>
  </div>
 </div></div>
 
@@ -98,6 +118,8 @@ const STATS=[['☀️ Дни','day'],['🌙 Ночи','night'],['😴 Отсып
 const $=id=>document.getElementById(id);
 let year=new Date().getFullYear(), month=new Date().getMonth()+1, selected=null, busy=false;
 
+const fmt=n=>String(Math.round(n*100)/100).replace('.',',');
+let presets=null, pd=null;
 const pad=n=>String(n).padStart(2,'0');
 const localISO=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 
@@ -120,6 +142,7 @@ async function load(){
   $('month').textContent=MONTHS[month-1]+' '+year;
   $('statsTitle').textContent='Статистика: '+MONTHS[month-1].toLowerCase()+' '+year;
   try{
+    if(!presets) presets=await api('/api/presets');
     const [cal,st]=await Promise.all([api(`/api/calendar?year=${year}&month=${month}`),api(`/api/stats?year=${year}&month=${month}`)]);
     render(cal.days); renderStats(st);
   }catch(e){showError(e)}
@@ -133,13 +156,13 @@ function render(days){
   days.forEach(d=>{
     const e=document.createElement('button');
     e.className='day s-'+d.base+(d.extra?' extra':'')+(d.date===today?' today':'');
-    e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="ico">${ICONS[d.extra||d.base]}</span>`;
+    e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="ico">${ICONS[d.extra||d.base]}</span><span class="pt">${d.prod?fmt(d.prod.points):''}</span>`;
     e.onclick=()=>openModal(d);
     box.append(e);
   });
 }
 function renderStats(s){
-  $('stats').innerHTML=STATS.map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('');
+  $('stats').innerHTML=STATS.map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('')+`<div class="stat wide">⭐ Баллы за месяц<b>${fmt(s.points||0)}</b>${s.kg?' · '+fmt(s.kg)+' кг':''}</div>`;
 }
 function move(n){
   month+=n; if(month<1){month=12;year--} if(month>12){month=1;year++}
@@ -150,7 +173,7 @@ function openModal(d){
   const [y,m,dd]=d.date.split('-').map(Number);
   $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
   $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
-  $('modal').style.display='flex';
+  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('modal').style.display='flex';
 }
 function closeModal(){$('modal').style.display='none'}
 async function save(kind){
@@ -159,6 +182,41 @@ async function save(kind){
   catch(e){closeModal(); showError(e)}
   finally{busy=false}
 }
+function openProd(){
+  const p=selected.prod;
+  pd=p?{preset:p.preset,plan:p.plan,pallets:{...p.pallets}}:{preset:null,plan:0,pallets:{}};
+  $('prodTitle').textContent='📦 '+$('pickedTitle').textContent;
+  $('sheetDay').style.display='none';$('sheetProd').style.display='block';
+  drawProd();
+}
+function drawProd(){
+  $('presetRow').innerHTML=Object.entries(presets).map(([k,v])=>`<button data-p="${k}" class="${pd.preset===k?'on':''}">${v.name}</button>`).join('');
+  document.querySelectorAll('#presetRow [data-p]').forEach(b=>b.onclick=()=>{
+    const k=b.dataset.p; if(pd.preset!==k){pd.preset=k;pd.plan=presets[k].plan;pd.pallets={}} drawProd()});
+  const f=$('prodForm');
+  if(!pd.preset){f.innerHTML='';$('prodSave').disabled=true;return}
+  $('prodSave').disabled=false;
+  f.innerHTML=`<div class="field"><span>План смены, кг</span><input id="inPlan" type="number" inputmode="decimal" value="${pd.plan}"></div>`
+   +presets[pd.preset].items.map(i=>`<div class="field"><span>${i.name}<br><small>${i.kg} кг в поддоне</small></span><input data-i="${i.key}" type="number" inputmode="decimal" placeholder="0" value="${pd.pallets[i.key]||''}"></div>`).join('')
+   +'<div class="result" id="res"></div>';
+  $('inPlan').oninput=e=>{pd.plan=parseFloat(e.target.value)||0;upd()};
+  f.querySelectorAll('[data-i]').forEach(inp=>inp.oninput=()=>{pd.pallets[inp.dataset.i]=parseFloat(inp.value)||0;upd()});
+  upd();
+}
+function upd(){
+  const kg=presets[pd.preset].items.reduce((s,i)=>s+(pd.pallets[i.key]||0)*i.kg,0);
+  const pts=pd.plan>0?kg/pd.plan*4:0;
+  $('res').innerHTML=`Сделано: ${fmt(kg)} кг<br>Баллы за смену: <b>${fmt(pts)}</b><br>До плана: ${fmt(Math.max(0,pd.plan-kg))} кг`;
+}
+async function saveProd(del){
+  if(busy)return; busy=true;
+  try{await api('/api/production',{method:'POST',body:JSON.stringify({date:selected.date,preset:del?'none':pd.preset,plan_kg:pd.plan,pallets:pd.pallets})});closeModal();await load()}
+  catch(e){closeModal();showError(e)}
+  finally{busy=false}
+}
+$('prodBtn').onclick=openProd;
+$('prodSave').onclick=()=>saveProd(false);$('prodDel').onclick=()=>saveProd(true);
+$('prodBack').onclick=()=>{$('sheetProd').style.display='none';$('sheetDay').style.display='block'};
 $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
 $('closeBtn').onclick=closeModal;
 $('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
