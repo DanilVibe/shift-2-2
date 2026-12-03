@@ -1,7 +1,7 @@
 import asyncio, hashlib, hmac, json, logging, os, time
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit, urlunsplit, urlencode
 
 import aiosqlite
 from aiogram import Bot, Dispatcher
@@ -19,16 +19,106 @@ log = logging.getLogger("shift")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # На Render RENDER_EXTERNAL_URL подставляется автоматически
 APP_URL = (os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
-DB_PATH = os.getenv("DB_PATH", "shifts.db")
 INIT_DATA_MAX_AGE = 7 * 24 * 3600  # initData старше 7 дней не принимаем
 
+# ---- хранилище -------------------------------------------------------------
+# DATABASE_URL (Postgres, например Neon) — данные хранятся навсегда.
+# Без него используется файл SQLite (на бесплатном Render он стирается при перезапуске!).
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+USE_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+DB_PATH = os.getenv("DB_PATH", "shifts.db")
+pool = None
+
+
+def clean_dsn(url: str) -> str:
+    """Убираем параметры, которые asyncpg не понимает (channel_binding у Neon)."""
+    parts = urlsplit(url)
+    q = [(k, v) for k, v in parse_qsl(parts.query) if k != "channel_binding"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+
+
+def to_pg(sql: str) -> str:
+    n, out = 0, []
+    for ch in sql:
+        if ch == "?":
+            n += 1
+            out.append(f"${n}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+class DB:
+    """Единый интерфейс для SQLite и Postgres. SQL пишем с плейсхолдерами '?'."""
+    def __init__(self, conn, pg: bool):
+        self.conn, self.pg = conn, pg
+
+    async def fetch(self, sql, *args):
+        if self.pg:
+            return [tuple(r) for r in await self.conn.fetch(to_pg(sql), *args)]
+        cur = await self.conn.execute(sql, args)
+        return await cur.fetchall()
+
+    async def run(self, sql, *args):
+        if self.pg:
+            await self.conn.execute(to_pg(sql), *args)
+        else:
+            await self.conn.execute(sql, args)
+
+    async def commit(self):
+        if not self.pg:
+            await self.conn.commit()
+
+
+@asynccontextmanager
+async def get_db():
+    if USE_PG:
+        async with pool.acquire() as c:
+            yield DB(c, True)
+    else:
+        async with aiosqlite.connect(DB_PATH) as c:
+            yield DB(c, False)
+
+
+async def init_db():
+    global pool
+    if USE_PG:
+        import asyncpg
+        # statement_cache_size=0 — совместимость с пулером соединений Neon
+        pool = await asyncpg.create_pool(clean_dsn(DATABASE_URL), min_size=1, max_size=5,
+                                         statement_cache_size=0)
+        log.info("DB: Postgres (постоянное хранилище)")
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+        log.warning("DB: SQLite %s — на бесплатном Render данные пропадут при перезапуске. "
+                    "Задайте DATABASE_URL.", os.path.abspath(DB_PATH))
+    async with get_db() as db:
+        await db.run("""CREATE TABLE IF NOT EXISTS shifts (
+            user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
+            PRIMARY KEY(user_id, shift_date))""")
+        await db.run("""CREATE TABLE IF NOT EXISTS production (
+            user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
+            plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL,
+            PRIMARY KEY(user_id, shift_date))""")
+        await db.run("""CREATE TABLE IF NOT EXISTS combo (
+            user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, points DOUBLE PRECISION NOT NULL DEFAULT 0,
+            PRIMARY KEY(user_id, shift_date))""")
+        if not USE_PG:
+            try:  # миграция старого файла SQLite
+                await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
+            except Exception:
+                pass
+        await db.commit()
+
+
+# ---- логика графика ---------------------------------------------------------
 ANCHOR = date(2026, 12, 3)  # 3 декабря 2026 — день (не менять)
 CYCLE = ["day", "night", "recovery", "off"]
 OVERRIDES = {"day", "night", "recovery", "off"}   # ручная замена основной смены (цикл не сдвигается)
 EXTRAS = {"extra_day", "extra_night"}             # дополнительные смены
 ALLOWED = OVERRIDES | EXTRAS | {"reset"}
 
-# Продукция: баллы = сделанные кг / план смены * 4
+# Продукция: баллы = сделанные кг / план смены * баллы за план
 POINTS_PER_PLAN = 4
 RATE = float(os.getenv("RATE_PER_POINT", "1792"))  # рублей за 1 балл
 PRESETS = {
@@ -40,7 +130,7 @@ PRESETS = {
     # 12000 кг = 60 поддонов по 200 кг, за план 3,5 балла
     "shed":    {"name": "Шедевр, кокос", "plan": 12000, "points": 3.5,
                 "items": [{"key": "a", "name": "Шедевр, кокос", "kg": 200}]},
-    # баллы вводятся вручную (если забыли, какая была продукция)
+    # баллы вводятся напрямую (если забыли, какая была продукция)
     "manual":  {"name": "Баллы вручную", "plan": 0, "points": 0, "manual": True, "items": []},
 }
 
@@ -54,12 +144,16 @@ def calc_prod(preset: str, plan: float, pallets: dict):
     return round(kg, 1), points
 
 
-async def load_prod(db, user_id: int, first: date, last: date) -> dict:
-    cur = await db.execute(
+def base_shift(d: date) -> str:
+    return CYCLE[(d - ANCHOR).days % 4]
+
+
+async def load_prod(db: DB, user_id: int, first: date, last: date) -> dict:
+    rows = await db.fetch(
         "SELECT shift_date, preset, plan_kg, pallets FROM production "
-        "WHERE user_id=? AND shift_date BETWEEN ? AND ?", (user_id, first.isoformat(), last.isoformat()))
+        "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, first.isoformat(), last.isoformat())
     out = {}
-    for sd, pr, plan, pj in await cur.fetchall():
+    for sd, pr, plan, pj in rows:
         if pr not in PRESETS:
             continue
         pal = json.loads(pj or "{}")
@@ -67,33 +161,20 @@ async def load_prod(db, user_id: int, first: date, last: date) -> dict:
         out[sd] = {"preset": pr, "name": PRESETS[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
     return out
 
+
+async def load_month(db: DB, user_id: int, first: date, last: date):
+    a, b = first.isoformat(), last.isoformat()
+    saved = {r[0]: r[1] for r in await db.fetch(
+        "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)}
+    prod = await load_prod(db, user_id, first, last)
+    combos = {r[0]: float(r[1]) for r in await db.fetch(
+        "SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)}
+    return saved, prod, combos
+
+
+# ---- Telegram: проверка подписи --------------------------------------------
 bot = Bot(BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
-
-
-async def init_db():
-    folder = os.path.dirname(os.path.abspath(DB_PATH))
-    os.makedirs(folder, exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""CREATE TABLE IF NOT EXISTS shifts (
-            user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
-            PRIMARY KEY(user_id, shift_date))""")
-        await db.execute("""CREATE TABLE IF NOT EXISTS production (
-            user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
-            plan_kg REAL NOT NULL, pallets TEXT NOT NULL,
-            PRIMARY KEY(user_id, shift_date))""")
-        await db.execute("""CREATE TABLE IF NOT EXISTS combo (
-            user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, PRIMARY KEY(user_id, shift_date))""")
-        try:  # баллы за совмещение (миграция для уже созданной таблицы)
-            await db.execute("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
-        except Exception:
-            pass
-        await db.commit()
-    log.info("DB: %s", os.path.abspath(DB_PATH))
-
-
-def base_shift(d: date) -> str:
-    return CYCLE[(d - ANCHOR).days % 4]
 
 
 def validate_init_data(init_data: str) -> int:
@@ -105,7 +186,6 @@ def validate_init_data(init_data: str) -> int:
     received_hash = pairs.pop("hash", None)
     if not received_hash:
         raise HTTPException(401, "Нет подписи Telegram")
-    # Строки разделяются настоящим переносом строки (раньше было "\\n" — подпись никогда не совпадала)
     data_check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
     secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
     calculated = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
@@ -140,6 +220,19 @@ class ShiftUpdate(BaseModel):
     kind: str
 
 
+class ProdUpdate(BaseModel):
+    date: str
+    preset: str          # ключ из PRESETS или "none" (удалить)
+    plan_kg: float = 0
+    pallets: dict = {}
+
+
+class ComboUpdate(BaseModel):
+    date: str
+    on: bool
+    points: float = 0
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
@@ -151,7 +244,6 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning("menu button: %s", e)
     if bot:
-        # handle_signals=False — иначе aiogram перехватывает сигналы uvicorn
         task = asyncio.create_task(dp.start_polling(bot, handle_signals=False, close_bot_session=False))
     else:
         log.warning("BOT_TOKEN не задан: бот и авторизация не работают")
@@ -163,6 +255,8 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
         await bot.session.close()
+    if pool:
+        await pool.close()
 
 
 app = FastAPI(title="SHIFT 2/2", lifespan=lifespan)
@@ -174,46 +268,43 @@ async def start(message: Message):
     if not APP_URL.startswith("https://"):
         await message.answer("Приложение не настроено: APP_URL должен начинаться с https://")
         return
-    # Важно: только inline-кнопка (или кнопка меню) передаёт подписанный initData.
-    # Кнопка обычной клавиатуры (ReplyKeyboard) initData НЕ передаёт.
+    # Только inline-кнопка (или кнопка меню) передаёт подписанный initData.
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="📅 Открыть мой график", web_app=WebAppInfo(url=APP_URL))]])
     await message.answer("Привет! Это твой календарь SHIFT 2/2.\n"
                          "Цикл: ☀️ день → 🌙 ночь → 😴 отсыпной → 🟢 выходной.",
-                         reply_markup=ReplyKeyboardRemove())  # убираем старую кнопку клавиатуры
+                         reply_markup=ReplyKeyboardRemove())
     await message.answer("Нажми, чтобы открыть:", reply_markup=kb)
 
 
 @app.get("/")
 async def index():
-    return FileResponse("static/index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse("static/index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.get("/health")
 async def health():
-    return {"ok": True}
+    return {"ok": True, "db": "postgres" if USE_PG else "sqlite"}
+
+
+@app.get("/api/presets")
+async def presets():
+    return PRESETS
 
 
 @app.get("/api/calendar")
 async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute(
-            "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?",
-            (user_id, first.isoformat(), last.isoformat()))
-        saved = {r[0]: r[1] for r in await cur.fetchall()}
-        prod = await load_prod(db, user_id, first, last)
-        cur = await db.execute("SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?",
-                               (user_id, first.isoformat(), last.isoformat()))
-        combos = {x[0]: x[1] for x in await cur.fetchall()}
+    async with get_db() as db:
+        saved, prod, combos = await load_month(db, user_id, first, last)
     days, d = [], first
     while d <= last:
         iso, auto = d.isoformat(), base_shift(d)
         kind = saved.get(iso)
         days.append({
             "date": iso,
-            "auto": auto,                                   # смена по циклу
-            "base": kind if kind in OVERRIDES else auto,    # что показываем
+            "auto": auto,
+            "base": kind if kind in OVERRIDES else auto,
             "extra": kind if kind in EXTRAS else None,
             "prod": prod.get(iso),
             "combo": combos.get(iso),
@@ -230,13 +321,13 @@ async def update_shift(payload: ShiftUpdate, user_id: int = Depends(get_user)):
         raise HTTPException(400, "Неверная дата")
     if payload.kind not in ALLOWED:
         raise HTTPException(400, "Неизвестный тип смены")
-    async with aiosqlite.connect(DB_PATH) as db:
-        # ручное «Основной смены по циклу» = просто удалить запись
+    async with get_db() as db:
         if payload.kind == "reset" or (payload.kind in OVERRIDES and payload.kind == base_shift(d)):
-            await db.execute("DELETE FROM shifts WHERE user_id=? AND shift_date=?", (user_id, d.isoformat()))
+            await db.run("DELETE FROM shifts WHERE user_id=? AND shift_date=?", user_id, d.isoformat())
         else:
-            await db.execute("INSERT OR REPLACE INTO shifts(user_id, shift_date, kind) VALUES(?,?,?)",
-                             (user_id, d.isoformat(), payload.kind))
+            await db.run("INSERT INTO shifts(user_id, shift_date, kind) VALUES(?,?,?) "
+                         "ON CONFLICT(user_id, shift_date) DO UPDATE SET kind=excluded.kind",
+                         user_id, d.isoformat(), payload.kind)
         await db.commit()
     return {"ok": True}
 
@@ -244,15 +335,8 @@ async def update_shift(payload: ShiftUpdate, user_id: int = Depends(get_user)):
 @app.get("/api/stats")
 async def stats(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute(
-            "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?",
-            (user_id, first.isoformat(), last.isoformat()))
-        saved = {r[0]: r[1] for r in await cur.fetchall()}
-        prod = await load_prod(db, user_id, first, last)
-        cur = await db.execute("SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?",
-                               (user_id, first.isoformat(), last.isoformat()))
-        combos = {x[0]: x[1] for x in await cur.fetchall()}
+    async with get_db() as db:
+        saved, prod, combos = await load_month(db, user_id, first, last)
     counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
     d = first
     while d <= last:
@@ -268,21 +352,10 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
     counts["points"] = round(prod_pts + combo_pts, 2)
     counts["money"] = round((prod_pts + combo_pts) * RATE)
     counts["rate"] = RATE
+    counts["manual_points"] = round(sum(p["points"] for p in prod.values() if p["preset"] == "manual"), 2)
     counts["kg"] = round(sum(p["kg"] for p in prod.values()))
     counts["combo"] = len(combos)
     return counts
-
-
-class ProdUpdate(BaseModel):
-    date: str
-    preset: str          # ключ из PRESETS или "none" (удалить)
-    plan_kg: float = 0
-    pallets: dict = {}
-
-
-@app.get("/api/presets")
-async def presets():
-    return PRESETS
 
 
 @app.post("/api/production")
@@ -291,9 +364,12 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
         d = date.fromisoformat(payload.date)
     except ValueError:
         raise HTTPException(400, "Неверная дата")
-    async with aiosqlite.connect(DB_PATH) as db:
+    upsert = ("INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?) "
+              "ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
+              "plan_kg=excluded.plan_kg, pallets=excluded.pallets")
+    async with get_db() as db:
         if payload.preset == "none":
-            await db.execute("DELETE FROM production WHERE user_id=? AND shift_date=?", (user_id, d.isoformat()))
+            await db.run("DELETE FROM production WHERE user_id=? AND shift_date=?", user_id, d.isoformat())
         else:
             if payload.preset not in PRESETS:
                 raise HTTPException(400, "Неизвестная продукция")
@@ -304,31 +380,22 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                     raise HTTPException(400, "Неверные баллы")
                 if not 0 <= v <= 100:
                     raise HTTPException(400, "Неверные баллы")
-                await db.execute("INSERT OR REPLACE INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?)",
-                                 (user_id, d.isoformat(), payload.preset, 0, json.dumps({"points": v})))
-                await db.commit()
-                return {"ok": True}
-            if not (0 < payload.plan_kg <= 1_000_000):
-                raise HTTPException(400, "Неверный план")
-            clean = {}
-            for i in PRESETS[payload.preset]["items"]:
-                try:
-                    v = float(payload.pallets.get(i["key"], 0) or 0)
-                except (TypeError, ValueError):
-                    raise HTTPException(400, "Неверное число поддонов")
-                if not 0 <= v <= 10000:
-                    raise HTTPException(400, "Неверное число поддонов")
-                clean[i["key"]] = v
-            await db.execute("INSERT OR REPLACE INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?)",
-                             (user_id, d.isoformat(), payload.preset, payload.plan_kg, json.dumps(clean)))
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, 0.0, json.dumps({"points": v}))
+            else:
+                if not (0 < payload.plan_kg <= 1_000_000):
+                    raise HTTPException(400, "Неверный план")
+                clean = {}
+                for i in PRESETS[payload.preset]["items"]:
+                    try:
+                        v = float(payload.pallets.get(i["key"], 0) or 0)
+                    except (TypeError, ValueError):
+                        raise HTTPException(400, "Неверное число поддонов")
+                    if not 0 <= v <= 10000:
+                        raise HTTPException(400, "Неверное число поддонов")
+                    clean[i["key"]] = v
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg), json.dumps(clean))
         await db.commit()
     return {"ok": True}
-
-
-class ComboUpdate(BaseModel):
-    date: str
-    on: bool
-    points: float = 0
 
 
 @app.post("/api/combo")
@@ -337,13 +404,14 @@ async def update_combo(payload: ComboUpdate, user_id: int = Depends(get_user)):
         d = date.fromisoformat(payload.date)
     except ValueError:
         raise HTTPException(400, "Неверная дата")
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with get_db() as db:
         if payload.on:
             if not 0 <= payload.points <= 100:
                 raise HTTPException(400, "Неверные баллы")
-            await db.execute("INSERT OR REPLACE INTO combo(user_id, shift_date, points) VALUES(?,?,?)",
-                             (user_id, d.isoformat(), payload.points))
+            await db.run("INSERT INTO combo(user_id, shift_date, points) VALUES(?,?,?) "
+                         "ON CONFLICT(user_id, shift_date) DO UPDATE SET points=excluded.points",
+                         user_id, d.isoformat(), float(payload.points))
         else:
-            await db.execute("DELETE FROM combo WHERE user_id=? AND shift_date=?", (user_id, d.isoformat()))
+            await db.run("DELETE FROM combo WHERE user_id=? AND shift_date=?", user_id, d.isoformat())
         await db.commit()
     return {"ok": True}
