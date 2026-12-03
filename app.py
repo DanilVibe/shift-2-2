@@ -30,18 +30,27 @@ ALLOWED = OVERRIDES | EXTRAS | {"reset"}
 
 # Продукция: баллы = сделанные кг / план смены * 4
 POINTS_PER_PLAN = 4
+RATE = float(os.getenv("RATE_PER_POINT", "1792"))  # рублей за 1 балл
 PRESETS = {
     "daezh":   {"name": "Даеж", "plan": 16000, "items": [{"key": "a", "name": "Даеж", "kg": 300}]},
     "candy35": {"name": "Конфеты 35", "plan": 13900, "items": [{"key": "a", "name": "Конфеты 35", "kg": 288}]},
     "mix":     {"name": "1,5 кг + 4 кг", "plan": 13900,
                 "items": [{"key": "a", "name": "1,5 кг", "kg": 240}, {"key": "b", "name": "4 кг", "kg": 288}]},
     "k15":     {"name": "1,5 кг всю смену", "plan": 13900, "items": [{"key": "a", "name": "1,5 кг", "kg": 240}]},
+    # 12000 кг = 60 поддонов по 200 кг, за план 3,5 балла
+    "shed":    {"name": "Шедевр, кокос", "plan": 12000, "points": 3.5,
+                "items": [{"key": "a", "name": "Шедевр, кокос", "kg": 200}]},
+    # баллы вводятся вручную (если забыли, какая была продукция)
+    "manual":  {"name": "Баллы вручную", "plan": 0, "points": 0, "manual": True, "items": []},
 }
 
 
 def calc_prod(preset: str, plan: float, pallets: dict):
-    kg = sum(float(pallets.get(i["key"], 0) or 0) * i["kg"] for i in PRESETS[preset]["items"])
-    points = round(kg / plan * POINTS_PER_PLAN, 2) if plan > 0 else 0.0
+    p = PRESETS[preset]
+    if p.get("manual"):
+        return 0.0, round(float(pallets.get("points", 0) or 0), 2)
+    kg = sum(float(pallets.get(i["key"], 0) or 0) * i["kg"] for i in p["items"])
+    points = round(kg / plan * p.get("points", POINTS_PER_PLAN), 2) if plan > 0 else 0.0
     return round(kg, 1), points
 
 
@@ -73,6 +82,12 @@ async def init_db():
             user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
             plan_kg REAL NOT NULL, pallets TEXT NOT NULL,
             PRIMARY KEY(user_id, shift_date))""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS combo (
+            user_id INTEGER NOT NULL, shift_date TEXT NOT NULL, PRIMARY KEY(user_id, shift_date))""")
+        try:  # баллы за совмещение (миграция для уже созданной таблицы)
+            await db.execute("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
+        except Exception:
+            pass
         await db.commit()
     log.info("DB: %s", os.path.abspath(DB_PATH))
 
@@ -188,6 +203,9 @@ async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
             (user_id, first.isoformat(), last.isoformat()))
         saved = {r[0]: r[1] for r in await cur.fetchall()}
         prod = await load_prod(db, user_id, first, last)
+        cur = await db.execute("SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?",
+                               (user_id, first.isoformat(), last.isoformat()))
+        combos = {x[0]: x[1] for x in await cur.fetchall()}
     days, d = [], first
     while d <= last:
         iso, auto = d.isoformat(), base_shift(d)
@@ -198,6 +216,7 @@ async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
             "base": kind if kind in OVERRIDES else auto,    # что показываем
             "extra": kind if kind in EXTRAS else None,
             "prod": prod.get(iso),
+            "combo": combos.get(iso),
         })
         d += timedelta(days=1)
     return {"year": year, "month": month, "days": days}
@@ -231,6 +250,9 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
             (user_id, first.isoformat(), last.isoformat()))
         saved = {r[0]: r[1] for r in await cur.fetchall()}
         prod = await load_prod(db, user_id, first, last)
+        cur = await db.execute("SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?",
+                               (user_id, first.isoformat(), last.isoformat()))
+        combos = {x[0]: x[1] for x in await cur.fetchall()}
     counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
     d = first
     while d <= last:
@@ -239,8 +261,15 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
         if kind in EXTRAS:
             counts[kind] += 1
         d += timedelta(days=1)
-    counts["points"] = round(sum(p["points"] for p in prod.values()), 2)
+    prod_pts = sum(p["points"] for p in prod.values())
+    combo_pts = sum(combos.values())
+    counts["prod_points"] = round(prod_pts, 2)
+    counts["combo_points"] = round(combo_pts, 2)
+    counts["points"] = round(prod_pts + combo_pts, 2)
+    counts["money"] = round((prod_pts + combo_pts) * RATE)
+    counts["rate"] = RATE
     counts["kg"] = round(sum(p["kg"] for p in prod.values()))
+    counts["combo"] = len(combos)
     return counts
 
 
@@ -268,6 +297,17 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
         else:
             if payload.preset not in PRESETS:
                 raise HTTPException(400, "Неизвестная продукция")
+            if PRESETS[payload.preset].get("manual"):
+                try:
+                    v = float(payload.pallets.get("points", 0) or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "Неверные баллы")
+                if not 0 <= v <= 100:
+                    raise HTTPException(400, "Неверные баллы")
+                await db.execute("INSERT OR REPLACE INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?)",
+                                 (user_id, d.isoformat(), payload.preset, 0, json.dumps({"points": v})))
+                await db.commit()
+                return {"ok": True}
             if not (0 < payload.plan_kg <= 1_000_000):
                 raise HTTPException(400, "Неверный план")
             clean = {}
@@ -281,5 +321,29 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                 clean[i["key"]] = v
             await db.execute("INSERT OR REPLACE INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?)",
                              (user_id, d.isoformat(), payload.preset, payload.plan_kg, json.dumps(clean)))
+        await db.commit()
+    return {"ok": True}
+
+
+class ComboUpdate(BaseModel):
+    date: str
+    on: bool
+    points: float = 0
+
+
+@app.post("/api/combo")
+async def update_combo(payload: ComboUpdate, user_id: int = Depends(get_user)):
+    try:
+        d = date.fromisoformat(payload.date)
+    except ValueError:
+        raise HTTPException(400, "Неверная дата")
+    async with aiosqlite.connect(DB_PATH) as db:
+        if payload.on:
+            if not 0 <= payload.points <= 100:
+                raise HTTPException(400, "Неверные баллы")
+            await db.execute("INSERT OR REPLACE INTO combo(user_id, shift_date, points) VALUES(?,?,?)",
+                             (user_id, d.isoformat(), payload.points))
+        else:
+            await db.execute("DELETE FROM combo WHERE user_id=? AND shift_date=?", (user_id, d.isoformat()))
         await db.commit()
     return {"ok": True}
