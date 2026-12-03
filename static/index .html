@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>SHIFT 2/2</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0e1420;--card:#18212f;--card2:#222d3f;--muted:#8e9bb0;--text:#f3f6fb;--accent:#5b9dff;--gold:#f0c35a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;max-width:100%;overflow-x:hidden}
+body{background:linear-gradient(180deg,#0b1220,#141a24);min-height:100vh;color:var(--text);
+ font:16px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+ padding:calc(14px + env(safe-area-inset-top)) 12px calc(24px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
+.month{flex:1;text-align:center;font-size:18px;font-weight:700;min-width:0}
+.nav{border:0;border-radius:12px;background:var(--card);color:var(--text);width:44px;height:44px;font-size:22px}
+.nav:active,.sheet button:active{opacity:.6}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.dow{text-align:center;color:var(--muted);font-size:12px;padding:4px 0}
+.day{height:64px;border-radius:12px;background:var(--card);border:2px solid transparent;
+ display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;padding:0;color:var(--text);font:inherit}
+.day.empty{background:transparent;pointer-events:none}
+.num{font-size:14px;font-weight:600}.ico{font-size:17px;line-height:1}
+.day.s-day{background:#4a3a1f}.day.s-night{background:#1e3a63}.day.s-recovery,.day.s-off{background:#030406;border-color:#202938}
+.day.extra{border-color:var(--gold)}.day.today{box-shadow:0 0 0 2px var(--accent)}
+.day.today .num{color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:12px;margin:14px 2px}
+.panel{background:var(--card);padding:14px;border-radius:16px}
+.panel h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stat{background:#101826;border-radius:12px;padding:10px 4px;text-align:center;font-size:12px;color:var(--muted)}
+.stat b{display:block;color:var(--text);font-size:20px;margin-top:3px}
+.err{grid-column:1/-1;color:#ffb4b4;background:#3a1d22;border-radius:12px;padding:12px;font-size:14px}
+#modal{display:none;position:fixed;inset:0;background:#000a;align-items:flex-end;z-index:5}
+.sheet{background:var(--card);border-radius:22px 22px 0 0;padding:18px 14px calc(16px + env(safe-area-inset-bottom));width:100%}
+.sheet h3{margin:0 0 4px;font-size:18px;text-align:center}
+.sheet p{margin:0 0 12px;text-align:center;color:var(--muted);font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sheet button{width:100%;padding:15px 6px;border:0;border-radius:14px;background:var(--card2);color:var(--text);font-size:16px}
+.sheet .gold{background:#4a3f1c;color:#ffe29a}
+.sheet .wide{grid-column:1/-1}
+.sheet .ghost{background:transparent;color:var(--muted)}
+.note{color:var(--muted);font-size:12px;line-height:1.5;margin:14px 2px 0}
+
+#hello{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;text-align:center;padding:24px;
+ background:radial-gradient(circle at 50% 30%,#1d2f52,#070b14 72%);perspective:700px;transition:opacity .6s}
+#hello.hide{opacity:0;pointer-events:none}
+.orb{width:116px;height:116px;border-radius:50%;animation:float 3.2s ease-in-out infinite;
+ background:radial-gradient(circle at 32% 28%,#fff6d6,#f0c35a 34%,#b07a18 68%,#4a2f05);
+ box-shadow:0 34px 36px -8px #000c,inset -10px -14px 26px #0007}
+.hi{font-weight:900;color:#eaf2ff;line-height:1.1;font-size:30px;transform:rotateX(16deg) rotateY(-10deg);animation:tilt 4s ease-in-out infinite alternate;
+ text-shadow:1px 1px 0 #86adec,2px 2px 0 #7aa2e4,3px 3px 0 #6e96d8,4px 4px 0 #628acc,5px 5px 0 #567ec0,6px 6px 0 #4a72b4,7px 7px 0 #3e66a8,0 22px 28px #000b}
+.hi b{display:block;font-size:56px;margin:4px 0 2px}
+.hi small{display:block;font-size:20px;font-weight:800;margin-top:16px;color:#ffe0a0;
+ text-shadow:1px 1px 0 #b27d1e,2px 2px 0 #96691a,3px 3px 0 #7a5515,4px 4px 0 #5e4210,0 14px 18px #000b}
+.tap{color:#7f8da3;font-size:13px}
+@keyframes float{50%{transform:translateY(-12px)}}
+@keyframes tilt{to{transform:rotateX(8deg) rotateY(10deg)}}
+@media (prefers-reduced-motion:reduce){.orb,.hi{animation:none}}
+.pt{font-size:10px;font-weight:700;color:var(--gold);height:11px;line-height:11px}
+.sheet{max-height:92vh;overflow-y:auto}
+.sheet button.on{background:#233a5c;outline:2px solid var(--accent)}
+.sheet button:disabled{opacity:.4}
+.field{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0;font-size:15px}
+.field small{color:var(--muted);font-size:12px}
+.field input{width:120px;background:#101826;border:1px solid #2b3850;border-radius:12px;color:var(--text);font-size:18px;padding:11px;text-align:right}
+.result{background:#101826;border-radius:14px;padding:12px;margin:12px 0;font-size:14px;color:var(--muted);line-height:1.6}
+.result b{color:var(--gold);font-size:24px}
+.stat.wide{grid-column:1/-1}.stat.wide b{color:var(--gold);font-size:24px;display:inline;margin-left:6px}
+.money{position:relative;overflow:hidden;border-radius:22px;padding:18px;margin-top:14px;
+ background:linear-gradient(135deg,#0d3b2c,#17694a 55%,#2f9b6c);box-shadow:0 16px 30px -12px #000c,inset 0 1px 0 #ffffff33}
+.money::after{content:"₽";position:absolute;right:-4px;bottom:-40px;font-size:160px;font-weight:900;color:#ffffff14;pointer-events:none}
+.money small{display:block;color:#c3ecd8;font-size:13px}
+.money .sum{font-size:40px;font-weight:900;margin:6px 0 12px;color:#fff;text-shadow:0 3px 0 #0a3a28,0 10px 18px #0008}
+.money .chips{display:flex;gap:6px;flex-wrap:wrap;position:relative;z-index:1}
+.money .chip{background:#00000033;border-radius:999px;padding:6px 11px;font-size:13px;color:#e4f8ee}
+</style>
+</head>
+<body>
+<header>
+ <h1>SHIFT 2/2</h1>
+ <button class="nav" id="prev" aria-label="Предыдущий месяц">‹</button>
+ <div class="month" id="month"></div>
+ <button class="nav" id="next" aria-label="Следующий месяц">›</button>
+</header>
+<div class="grid" id="calendar"></div>
+<div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
+<div class="money" id="money"></div>
+<div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
+
+
+<div id="modal"><div class="sheet" id="sheetDay">
+ <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
+ <div class="row">
+  <button data-k="day">☀️ День</button><button data-k="night">🌙 Ночь</button>
+  <button data-k="recovery">😴 Отсыпной</button><button data-k="off">🟢 Выходной</button>
+  <button class="gold" data-k="extra_day">⭐☀️ Доп. день</button><button class="gold" data-k="extra_night">⭐🌙 Доп. ночь</button>
+  <button class="wide" id="prodBtn">📦 Продукция и баллы</button>
+  <button class="wide" id="comboBtn">🤝 Совмещение</button>
+  <button class="wide" id="resetBtn" data-k="reset">↩ Вернуть по циклу / убрать доп. смену</button>
+  <button class="wide ghost" id="closeBtn">Закрыть</button>
+ </div>
+</div>
+<div class="sheet" id="sheetCombo" style="display:none">
+ <h3 id="comboTitle"></h3><p>Баллы за совмещение укажите сами</p>
+ <div class="field"><span>Баллы</span><input id="inCombo" type="number" inputmode="decimal" placeholder="0"></div>
+ <div class="result" id="comboRes"></div>
+ <div class="row">
+  <button class="gold wide" id="comboSave">Сохранить</button>
+  <button id="comboDel">Убрать</button><button id="comboBack">Назад</button>
+ </div>
+</div>
+<div class="sheet" id="sheetProd" style="display:none">
+ <h3 id="prodTitle"></h3><p>Что делали в эту смену</p>
+ <div class="row" id="presetRow"></div>
+ <div id="prodForm"></div>
+ <div class="row">
+  <button class="gold wide" id="prodSave">Сохранить</button>
+  <button id="prodDel">Удалить</button><button id="prodBack">Назад</button>
+ </div>
+</div></div>
+
+<div id="hello"><div class="orb"></div>
+ <div class="hi">Здравствуйте,<b>Данил</b><small>не забывайте отдыхать</small></div>
+ <div class="tap">Нажмите, чтобы продолжить</div></div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const MONTHS_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+const LABELS={day:'День',night:'Ночь',recovery:'Отсыпной',off:'Выходной',extra_day:'Доп. день',extra_night:'Доп. ночь'};
+const ICONS={day:'☀️',night:'🌙',recovery:'😴',off:'🟢',extra_day:'⭐☀️',extra_night:'⭐🌙'};
+const STATS=[['☀️ Дни','day'],['🌙 Ночи','night'],['😴 Отсыпные','recovery'],['🟢 Выходные','off'],['⭐☀️ Доп. дни','extra_day'],['⭐🌙 Доп. ночи','extra_night']];
+const $=id=>document.getElementById(id);
+let year=new Date().getFullYear(), month=new Date().getMonth()+1, selected=null, busy=false;
+
+const fmt=n=>String(Math.round(n*100)/100).replace('.',',');
+let presets=null, pd=null, rate=1792;
+const rub=n=>Math.round(n).toLocaleString('ru-RU')+' ₽';
+const pad=n=>String(n).padStart(2,'0');
+const localISO=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':'tma '+((tg&&tg.initData)||'')}});
+  if(!r.ok){
+    let msg='Ошибка сервера ('+r.status+')';
+    try{const j=await r.json(); if(j.detail) msg=typeof j.detail==='string'?j.detail:JSON.stringify(j.detail)}catch(e){}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+function showError(e){
+  $('calendar').innerHTML='';
+  const d=document.createElement('div');d.className='err';d.textContent=e.message||String(e);$('calendar').append(d);
+  $('stats').innerHTML='';
+}
+
+async function load(){
+  $('month').textContent=MONTHS[month-1]+' '+year;
+  $('statsTitle').textContent='Статистика: '+MONTHS[month-1].toLowerCase()+' '+year;
+  try{
+    if(!presets) presets=await api('/api/presets');
+    const [cal,st]=await Promise.all([api(`/api/calendar?year=${year}&month=${month}`),api(`/api/stats?year=${year}&month=${month}`)]);
+    render(cal.days); renderStats(st); renderMoney(st);
+  }catch(e){showError(e)}
+}
+function render(days){
+  const box=$('calendar'); box.innerHTML='';
+  ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].forEach(x=>{const e=document.createElement('div');e.className='dow';e.textContent=x;box.append(e)});
+  const offset=(new Date(year,month-1,1).getDay()+6)%7;
+  for(let i=0;i<offset;i++){const e=document.createElement('div');e.className='day empty';box.append(e)}
+  const today=localISO(new Date());
+  days.forEach(d=>{
+    const e=document.createElement('button');
+    e.className='day s-'+d.base+(d.extra?' extra':'')+(d.date===today?' today':'');
+    e.innerHTML=`<span class="num">${Number(d.date.slice(-2))}</span><span class="ico">${ICONS[d.extra||d.base]}</span><span class="pt">${d.combo!=null?'🤝':''}${(d.prod||d.combo!=null)?fmt((d.prod?d.prod.points:0)+(d.combo||0)):''}</span>`;
+    e.onclick=()=>openModal(d);
+    box.append(e);
+  });
+}
+function renderStats(s){
+  $('stats').innerHTML=STATS.map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('')+`<div class="stat wide">⭐ Баллы за месяц<b>${fmt(s.points||0)}</b>${s.kg?' · '+fmt(s.kg)+' кг':''}${s.combo?' · 🤝 '+s.combo+' ('+fmt(s.combo_points||0)+' б.)':''}</div>`;
+}
+function move(n){
+  month+=n; if(month<1){month=12;year--} if(month>12){month=1;year++}
+  load();
+}
+function openModal(d){
+  selected=d;$('comboBtn').textContent=d.combo!=null?'✅ Совмещение: '+fmt(d.combo)+' б.':'🤝 Совмещение';
+  const [y,m,dd]=d.date.split('-').map(Number);
+  $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
+  $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
+  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('modal').style.display='flex';
+}
+function closeModal(){$('modal').style.display='none'}
+async function save(kind){
+  if(busy||!selected)return; busy=true;
+  try{await api('/api/shift',{method:'POST',body:JSON.stringify({date:selected.date,kind})}); closeModal(); await load()}
+  catch(e){closeModal(); showError(e)}
+  finally{busy=false}
+}
+function openProd(){
+  const p=selected.prod;
+  pd=p?{preset:p.preset,plan:p.plan,pallets:{...p.pallets}}:{preset:null,plan:0,pallets:{}};
+  $('prodTitle').textContent='📦 '+$('pickedTitle').textContent;
+  $('sheetDay').style.display='none';$('sheetProd').style.display='block';
+  drawProd();
+}
+function drawProd(){
+  $('presetRow').innerHTML=Object.entries(presets).map(([k,v])=>`<button data-p="${k}" class="${pd.preset===k?'on':''}">${v.name}</button>`).join('');
+  document.querySelectorAll('#presetRow [data-p]').forEach(b=>b.onclick=()=>{
+    const k=b.dataset.p; if(pd.preset!==k){pd.preset=k;pd.plan=presets[k].plan;pd.pallets={}} drawProd()});
+  const f=$('prodForm');
+  if(!pd.preset){f.innerHTML='';$('prodSave').disabled=true;return}
+  $('prodSave').disabled=false;
+  if(presets[pd.preset].manual){
+    f.innerHTML=`<div class="field"><span>Баллы за смену</span><input id="inPts" type="number" inputmode="decimal" placeholder="0" value="${pd.pallets.points||''}"></div><div class="result" id="res"></div>`;
+    const mres=()=>{$('res').innerHTML=`Деньги: <b>${rub((pd.pallets.points||0)*rate)}</b>`};
+    $('inPts').oninput=e=>{pd.pallets={points:parseFloat(e.target.value)||0};mres()};
+    mres();
+    return;
+  }
+  f.innerHTML=`<div class="field"><span>План смены, кг</span><input id="inPlan" type="number" inputmode="decimal" value="${pd.plan}"></div>`
+   +presets[pd.preset].items.map(i=>`<div class="field"><span>${i.name}<br><small>${i.kg} кг в поддоне</small></span><input data-i="${i.key}" type="number" inputmode="decimal" placeholder="0" value="${pd.pallets[i.key]||''}"></div>`).join('')
+   +'<div class="result" id="res"></div>';
+  $('inPlan').oninput=e=>{pd.plan=parseFloat(e.target.value)||0;upd()};
+  f.querySelectorAll('[data-i]').forEach(inp=>inp.oninput=()=>{pd.pallets[inp.dataset.i]=parseFloat(inp.value)||0;upd()});
+  upd();
+}
+function upd(){
+  const kg=presets[pd.preset].items.reduce((s,i)=>s+(pd.pallets[i.key]||0)*i.kg,0);
+  const pts=pd.plan>0?kg/pd.plan*(presets[pd.preset].points??4):0;
+  $('res').innerHTML=`Сделано: ${fmt(kg)} кг<br>Баллы за смену: <b>${fmt(pts)}</b><br>Деньги: <b>${rub(pts*rate)}</b><br>До плана: ${fmt(Math.max(0,pd.plan-kg))} кг`;
+}
+async function saveProd(del){
+  if(busy)return; busy=true;
+  try{await api('/api/production',{method:'POST',body:JSON.stringify({date:selected.date,preset:del?'none':pd.preset,plan_kg:pd.plan,pallets:pd.pallets})});closeModal();await load()}
+  catch(e){closeModal();showError(e)}
+  finally{busy=false}
+}
+function renderMoney(s){
+  rate=s.rate||rate;
+  $('money').innerHTML=`<small>💰 Заработок за ${MONTHS[month-1].toLowerCase()}</small><div class="sum" id="sum">${rub(s.money||0)}</div><div class="chips"><span class="chip">⭐ ${fmt(s.points||0)} б.</span><span class="chip">1 балл = ${rub(rate)}</span><span class="chip">4 балла = ${rub(rate*4)}</span></div>`;
+  const el=$('sum'),to=s.money||0,t0=performance.now();
+  const step=t=>{const k=Math.min(1,(t-t0)/700);el.textContent=rub(to*(1-Math.pow(1-k,3)));if(k<1)requestAnimationFrame(step)};
+  requestAnimationFrame(step);
+}
+function openCombo(){
+  $('comboTitle').textContent='🤝 '+$('pickedTitle').textContent;
+  $('inCombo').value=selected.combo!=null?selected.combo:'';
+  $('sheetDay').style.display='none';$('sheetCombo').style.display='block';comboRes();
+}
+function comboRes(){const v=parseFloat($('inCombo').value)||0;$('comboRes').innerHTML=`Деньги: <b>${rub(v*rate)}</b>`}
+async function saveCombo(on){
+  if(busy)return; busy=true;
+  try{await api('/api/combo',{method:'POST',body:JSON.stringify({date:selected.date,on,points:parseFloat($('inCombo').value)||0})});closeModal();await load()}
+  catch(e){closeModal();showError(e)}
+  finally{busy=false}
+}
+$('inCombo').oninput=comboRes;
+$('comboBtn').onclick=openCombo;$('comboSave').onclick=()=>saveCombo(true);$('comboDel').onclick=()=>saveCombo(false);
+$('comboBack').onclick=()=>{$('sheetCombo').style.display='none';$('sheetDay').style.display='block'};
+$('prodBtn').onclick=openProd;
+$('prodSave').onclick=()=>saveProd(false);$('prodDel').onclick=()=>saveProd(true);
+$('prodBack').onclick=()=>{$('sheetProd').style.display='none';$('sheetDay').style.display='block'};
+$('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
+$('closeBtn').onclick=closeModal;
+$('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
+document.querySelectorAll('.sheet [data-k]').forEach(b=>b.onclick=()=>save(b.dataset.k));
+function closeHello(){const h=$('hello');if(!h)return;h.classList.add('hide');setTimeout(()=>h.remove(),700)}
+$('hello').onclick=closeHello; setTimeout(closeHello,3500);
+load();
+</script>
+</body>
+</html>
