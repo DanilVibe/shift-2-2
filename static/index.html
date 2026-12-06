@@ -77,6 +77,13 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .money .chips{display:flex;gap:6px;flex-wrap:wrap;position:relative;z-index:1}
 .money .chip{background:#00000033;border-radius:999px;padding:6px 11px;font-size:13px;color:#e4f8ee}
 .ver{color:#4f5b70;font-size:11px;text-align:center;margin:14px 0 4px}
+.login{max-width:360px;margin:18vh auto 0;text-align:center;padding:0 8px}
+.login h2{font-size:20px;margin:0 0 8px}
+.login p{color:var(--muted);font-size:14px;line-height:1.6;margin:0 0 18px}
+.login input{width:100%;background:var(--card);border:1px solid #2b3850;border-radius:14px;color:var(--text);
+ font-size:22px;letter-spacing:3px;text-align:center;padding:16px;text-transform:uppercase}
+.login button{width:100%;margin-top:12px;padding:15px;border:0;border-radius:14px;background:var(--accent);color:#0b1220;font-weight:700;font-size:16px}
+.login .err2{color:#ffb4b4;font-size:13px;margin-top:10px;min-height:18px}
 </style>
 </head>
 <body>
@@ -92,7 +99,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 8</div>
+<div class="ver">версия 9</div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
  <div class="row">
@@ -127,12 +134,51 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  </div>
 </div></div>
 
+<div id="login" style="display:none">
+ <div class="login">
+  <h2>🔑 Вход без Telegram</h2>
+  <p>Откройте Telegram, напишите боту <b>/login</b>, он пришлёт код. Введите его сюда.</p>
+  <input id="loginCode" maxlength="8" inputmode="text" autocapitalize="characters" placeholder="XXXXXXXX">
+  <button id="loginBtn">Войти</button>
+  <div class="err2" id="loginErr"></div>
+ </div>
+</div>
 <div id="hello"><div class="orb"></div>
  <div class="hi">Здравствуйте,<b>Данил</b><small>не забывайте отдыхать</small></div>
  <div class="tap">Нажмите, чтобы продолжить</div></div>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
+let sessionToken = localStorage.getItem('shift_session') || null;
+function authHeader(){
+  if (tg && tg.initData) return 'tma '+tg.initData;
+  if (sessionToken) return 'session '+sessionToken;
+  return '';
+}
+function showLogin(){
+  const h=$('hello'); if(h) h.remove();
+  document.getElementById('login').style.display='block';
+  document.querySelector('header').style.display='none';
+  $('calendar').innerHTML=''; $('money').innerHTML=''; $('statsTitle').textContent='';
+  document.querySelector('.legend').style.display='none';
+  document.querySelector('.panel').style.display='none';
+}
+async function tryLoginCode(){
+  const code=($('loginCode').value||'').trim();
+  $('loginErr').textContent='';
+  if(!code){$('loginErr').textContent='Введите код';return}
+  try{
+    const r=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
+    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.detail||'Неверный код')}
+    const {token}=await r.json();
+    sessionToken=token; localStorage.setItem('shift_session', token);
+    document.getElementById('login').style.display='none';
+    document.querySelector('header').style.display='flex';
+    document.querySelector('.legend').style.display='flex';
+    document.querySelector('.panel').style.display='block';
+    load();
+  }catch(e){$('loginErr').textContent=e.message}
+}
 const MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const MONTHS_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
 const LABELS={day:'День',night:'Ночь',recovery:'Отсыпной',off:'Выходной',extra_day:'Доп. день',extra_night:'Доп. ночь'};
@@ -148,7 +194,11 @@ const pad=n=>String(n).padStart(2,'0');
 const localISO=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 
 async function api(path,opts={}){
-  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':'tma '+((tg&&tg.initData)||'')}});
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':authHeader()}});
+  if(r.status===401 && sessionToken){
+    localStorage.removeItem('shift_session'); sessionToken=null; showLogin();
+    throw new Error('Сессия истекла, войдите по новому коду');
+  }
   if(!r.ok){
     let msg='Ошибка сервера ('+r.status+')';
     try{const j=await r.json(); if(j.detail) msg=typeof j.detail==='string'?j.detail:JSON.stringify(j.detail)}catch(e){}
@@ -290,12 +340,14 @@ $('prodBtn').onclick=openProd;
 $('prodSave').onclick=()=>saveProd(false);$('prodDel').onclick=()=>saveProd(true);
 $('prodBack').onclick=()=>{$('sheetProd').style.display='none';$('sheetDay').style.display='block'};
 $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
+$('loginBtn').onclick=tryLoginCode;
+$('loginCode').addEventListener('keydown',e=>{if(e.key==='Enter')tryLoginCode()});
 $('closeBtn').onclick=closeModal;
 $('modal').onclick=e=>{if(e.target===$('modal'))closeModal()};
 document.querySelectorAll('.sheet [data-k]').forEach(b=>b.onclick=()=>save(b.dataset.k));
 function closeHello(){const h=$('hello');if(!h)return;h.classList.add('hide');setTimeout(()=>h.remove(),700)}
 $('hello').onclick=closeHello; setTimeout(closeHello,3500);
-load();
+if(authHeader()){ load(); } else { showLogin(); }
 </script>
 </body>
 </html>
