@@ -1,14 +1,15 @@
-import asyncio, hashlib, hmac, json, logging, os, time
+import asyncio, hashlib, hmac, json, logging, os, secrets, string, time
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit, urlunsplit, urlencode
 
 import aiosqlite
 from aiogram import Bot, Dispatcher
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp,
                            Message, ReplyKeyboardRemove, WebAppInfo)
-from fastapi import Depends, FastAPI, Header, HTTPException
+from collections import defaultdict, deque
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -103,6 +104,10 @@ async def init_db():
         await db.run("""CREATE TABLE IF NOT EXISTS combo (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, points DOUBLE PRECISION NOT NULL DEFAULT 0,
             PRIMARY KEY(user_id, shift_date))""")
+        await db.run("""CREATE TABLE IF NOT EXISTS login_codes (
+            code TEXT PRIMARY KEY, user_id BIGINT NOT NULL, expires_at TEXT NOT NULL)""")
+        await db.run("""CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY, user_id BIGINT NOT NULL, created_at TEXT NOT NULL)""")
         if not USE_PG:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
@@ -201,10 +206,54 @@ def validate_init_data(init_data: str) -> int:
         raise HTTPException(401, "Не удалось определить пользователя")
 
 
-def get_user(authorization: str = Header(default="")) -> int:
-    if not authorization.startswith("tma "):
-        raise HTTPException(401, "Откройте приложение кнопкой в Telegram")
-    return validate_init_data(authorization[4:])
+async def get_user(authorization: str = Header(default="")) -> int:
+    if authorization.startswith("tma "):
+        return validate_init_data(authorization[4:])
+    if authorization.startswith("session "):
+        token = authorization[8:]
+        async with get_db() as db:
+            rows = await db.fetch("SELECT user_id FROM sessions WHERE token=?", token)
+        if not rows:
+            raise HTTPException(401, "Сессия недействительна, войдите по новому коду")
+        return int(rows[0][0])
+    raise HTTPException(401, "Откройте приложение кнопкой в Telegram или войдите по коду")
+
+
+LOGIN_CODE_ALPHABET = "".join(c for c in string.ascii_uppercase + string.digits if c not in "0O1I")
+LOGIN_CODE_TTL = 10 * 60  # код действует 10 минут
+
+
+def make_login_code() -> str:
+    return "".join(secrets.choice(LOGIN_CODE_ALPHABET) for _ in range(8))
+
+
+# Простая защита от перебора кодов: не больше RATE_LIMIT_MAX попыток входа
+# с одного адреса за RATE_LIMIT_WINDOW секунд. Хранится в памяти процесса —
+# для одного личного сервиса этого достаточно, при перезапуске сбрасывается.
+_login_attempts: dict[str, deque] = defaultdict(deque)
+RATE_LIMIT_WINDOW = 60
+RATE_LIMIT_MAX = 10
+
+
+def client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def check_rate_limit(ip: str):
+    now = time.time()
+    dq = _login_attempts[ip]
+    while dq and now - dq[0] > RATE_LIMIT_WINDOW:
+        dq.popleft()
+    if len(dq) >= RATE_LIMIT_MAX:
+        raise HTTPException(429, "Слишком много попыток входа, подождите минуту и попробуйте снова")
+    dq.append(now)
+    if len(_login_attempts) > 5000:  # защита от утечки памяти при большом потоке случайных IP
+        for k in list(_login_attempts)[:1000]:
+            if not _login_attempts[k]:
+                del _login_attempts[k]
 
 
 def month_range(year: int, month: int):
@@ -277,6 +326,23 @@ async def start(message: Message):
     await message.answer("Нажми, чтобы открыть:", reply_markup=kb)
 
 
+@dp.message(Command("login"))
+async def login_cmd(message: Message):
+    code = make_login_code()
+    expires = (datetime.now(timezone.utc) + timedelta(seconds=LOGIN_CODE_TTL)).isoformat()
+    async with get_db() as db:
+        # на всякий случай чистим старые просроченные коды этого пользователя
+        await db.run("DELETE FROM login_codes WHERE user_id=?", message.from_user.id)
+        await db.run("INSERT INTO login_codes(code, user_id, expires_at) VALUES(?,?,?)",
+                     code, message.from_user.id, expires)
+        await db.commit()
+    await message.answer(
+        f"Код для входа без Telegram (например, с иконки на экране «Домой»):\n\n"
+        f"`{code}`\n\n"
+        f"Действует 10 минут и работает один раз. Введите его в приложении на экране входа.",
+        parse_mode="Markdown")
+
+
 @app.get("/")
 async def index():
     return FileResponse("static/index.html", headers={"Cache-Control": "no-store, max-age=0"})
@@ -290,6 +356,33 @@ async def health():
 @app.get("/api/presets")
 async def presets():
     return PRESETS
+
+
+class LoginRequest(BaseModel):
+    code: str
+
+
+@app.post("/api/session")
+async def create_session(payload: LoginRequest, request: Request):
+    check_rate_limit(client_ip(request))
+    code = payload.code.strip().upper().replace(" ", "")
+    if not code:
+        raise HTTPException(400, "Введите код")
+    async with get_db() as db:
+        rows = await db.fetch("SELECT user_id, expires_at FROM login_codes WHERE code=?", code)
+        if not rows:
+            raise HTTPException(400, "Неверный код")
+        user_id, expires_at = rows[0]
+        if datetime.now(timezone.utc) > datetime.fromisoformat(str(expires_at)):
+            await db.run("DELETE FROM login_codes WHERE code=?", code)
+            await db.commit()
+            raise HTTPException(400, "Код устарел, запросите новый командой /login в боте")
+        await db.run("DELETE FROM login_codes WHERE code=?", code)  # код одноразовый
+        token = secrets.token_urlsafe(32)
+        await db.run("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)",
+                     token, int(user_id), datetime.now(timezone.utc).isoformat())
+        await db.commit()
+    return {"token": token}
 
 
 @app.get("/api/calendar")
