@@ -345,12 +345,22 @@ async def login_cmd(message: Message):
 
 @app.get("/")
 async def index():
-    return FileResponse("static/index.html", headers={"Cache-Control": "no-store, max-age=0"})
+    return FileResponse("static/index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "db": "postgres" if USE_PG else "sqlite"}
+    # Лёгкий пинг базы: держит Neon "прогретой" между запросами пользователя
+    # (бесплатная база Neon засыпает после простоя, как и сам сервис Render).
+    db_ok = True
+    if USE_PG:
+        try:
+            async with get_db() as db:
+                await db.fetch("SELECT 1")
+        except Exception as e:
+            log.warning("health db ping failed: %s", e)
+            db_ok = False
+    return {"ok": True, "db": "postgres" if USE_PG else "sqlite", "db_ok": db_ok}
 
 
 @app.get("/api/presets")
@@ -385,11 +395,7 @@ async def create_session(payload: LoginRequest, request: Request):
     return {"token": token}
 
 
-@app.get("/api/calendar")
-async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
-    first, last = month_range(year, month)
-    async with get_db() as db:
-        saved, prod, combos = await load_month(db, user_id, first, last)
+def build_days(saved, prod, combos, first, last):
     days, d = [], first
     while d <= last:
         iso, auto = d.isoformat(), base_shift(d)
@@ -403,7 +409,51 @@ async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
             "combo": combos.get(iso),
         })
         d += timedelta(days=1)
-    return {"year": year, "month": month, "days": days}
+    return days
+
+
+def build_stats(saved, prod, combos, first, last):
+    counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
+    d = first
+    while d <= last:
+        kind = saved.get(d.isoformat())
+        counts[kind if kind in OVERRIDES else base_shift(d)] += 1
+        if kind in EXTRAS:
+            counts[kind] += 1
+        d += timedelta(days=1)
+    prod_pts = sum(p["points"] for p in prod.values())
+    combo_pts = sum(combos.values())
+    counts["prod_points"] = round(prod_pts, 2)
+    counts["combo_points"] = round(combo_pts, 2)
+    counts["points"] = round(prod_pts + combo_pts, 2)
+    counts["money"] = round((prod_pts + combo_pts) * RATE)
+    counts["rate"] = RATE
+    counts["manual_points"] = round(sum(p["points"] for p in prod.values() if p["preset"] == "manual"), 2)
+    counts["kg"] = round(sum(p["kg"] for p in prod.values()))
+    counts["combo"] = len(combos)
+    return counts
+
+
+@app.get("/api/month")
+async def month_combined(year: int, month: int, user_id: int = Depends(get_user)):
+    """Календарь и статистика за один проход: один запрос вместо двух,
+    чтобы открытие месяца не ждало двух отдельных обращений к серверу."""
+    first, last = month_range(year, month)
+    async with get_db() as db:
+        saved, prod, combos = await load_month(db, user_id, first, last)
+    return {
+        "year": year, "month": month,
+        "days": build_days(saved, prod, combos, first, last),
+        "stats": build_stats(saved, prod, combos, first, last),
+    }
+
+
+@app.get("/api/calendar")
+async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
+    first, last = month_range(year, month)
+    async with get_db() as db:
+        saved, prod, combos = await load_month(db, user_id, first, last)
+    return {"year": year, "month": month, "days": build_days(saved, prod, combos, first, last)}
 
 
 @app.post("/api/shift")
@@ -430,25 +480,7 @@ async def stats(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
     async with get_db() as db:
         saved, prod, combos = await load_month(db, user_id, first, last)
-    counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
-    d = first
-    while d <= last:
-        kind = saved.get(d.isoformat())
-        counts[kind if kind in OVERRIDES else base_shift(d)] += 1
-        if kind in EXTRAS:
-            counts[kind] += 1
-        d += timedelta(days=1)
-    prod_pts = sum(p["points"] for p in prod.values())
-    combo_pts = sum(combos.values())
-    counts["prod_points"] = round(prod_pts, 2)
-    counts["combo_points"] = round(combo_pts, 2)
-    counts["points"] = round(prod_pts + combo_pts, 2)
-    counts["money"] = round((prod_pts + combo_pts) * RATE)
-    counts["rate"] = RATE
-    counts["manual_points"] = round(sum(p["points"] for p in prod.values() if p["preset"] == "manual"), 2)
-    counts["kg"] = round(sum(p["kg"] for p in prod.values()))
-    counts["combo"] = len(combos)
-    return counts
+    return build_stats(saved, prod, combos, first, last)
 
 
 @app.post("/api/production")
