@@ -84,6 +84,10 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  font-size:22px;letter-spacing:3px;text-align:center;padding:16px;text-transform:uppercase}
 .login button{width:100%;margin-top:12px;padding:15px;border:0;border-radius:14px;background:var(--accent);color:#0b1220;font-weight:700;font-size:16px}
 .login .err2{color:#ffb4b4;font-size:13px;margin-top:10px;min-height:18px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;
+ background:#3a1d22;color:#ffb4b4;padding:11px 16px;border-radius:12px;font-size:13px;max-width:90vw;
+ box-shadow:0 10px 24px -8px #000c;transition:opacity .25s,transform .25s;z-index:30;pointer-events:none}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 </style>
 </head>
 <body>
@@ -99,7 +103,8 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 9</div>
+<div class="ver">версия 10 · быстрый отклик</div>
+<div class="toast" id="toast"></div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
  <div class="row">
@@ -186,6 +191,14 @@ const ICONS={day:'☀️',night:'🌙',recovery:'😴',off:'🟢',extra_day:'⭐
 const STATS=[['☀️ Дни','day'],['🌙 Ночи','night'],['😴 Отсыпные','recovery'],['🟢 Выходные','off'],['⭐☀️ Доп. дни','extra_day'],['⭐🌙 Доп. ночи','extra_night']];
 const $=id=>document.getElementById(id);
 let year=new Date().getFullYear(), month=new Date().getMonth()+1, selected=null, busy=false;
+let currentDays=[], monthCache={}, loadSeq=0;
+function monthKey(y,m){return y+'-'+m}
+function findDay(dt){return currentDays.find(d=>d.date===dt)}
+let toastTimer=null;
+function toast(msg){
+  const t=$('toast'); t.textContent=msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),2600);
+}
 
 const fmt=n=>String(Math.round(n*100)/100).replace('.',',');
 let presets=null, pd=null, rate=1792;
@@ -213,13 +226,18 @@ function showError(e){
 }
 
 async function load(){
-  $('month').textContent=MONTHS[month-1]+' '+year;
-  $('statsTitle').textContent='Статистика: '+MONTHS[month-1].toLowerCase()+' '+year;
+  const y=year, m=month, key=monthKey(y,m), mySeq=++loadSeq;
+  $('month').textContent=MONTHS[m-1]+' '+y;
+  $('statsTitle').textContent='Статистика: '+MONTHS[m-1].toLowerCase()+' '+y;
+  const cached=monthCache[key];
+  if(cached){ currentDays=cached.days; render(cached.days); renderStats(cached.stats); renderMoney(cached.stats); }
   try{
     if(!presets) presets=await api('/api/presets');
-    const [cal,st]=await Promise.all([api(`/api/calendar?year=${year}&month=${month}`),api(`/api/stats?year=${year}&month=${month}`)]);
-    render(cal.days); renderStats(st); renderMoney(st);
-  }catch(e){showError(e)}
+    const data=await api(`/api/month?year=${y}&month=${m}`);
+    if(mySeq!==loadSeq || y!==year || m!==month) return; // пользователь уже успел уйти на другой месяц
+    monthCache[key]=data; currentDays=data.days;
+    render(data.days); renderStats(data.stats); renderMoney(data.stats);
+  }catch(e){ if(!cached) showError(e); else toast('Не удалось обновить данные: '+e.message); }
 }
 function render(days){
   const box=$('calendar'); box.innerHTML='';
@@ -235,6 +253,21 @@ function render(days){
     box.append(e);
   });
 }
+function recomputeStats(days){
+  const counts={day:0,night:0,recovery:0,off:0,extra_night:0,extra_day:0};
+  let prod_pts=0, combo_pts=0, kg=0, combo=0, manual_pts=0;
+  days.forEach(d=>{
+    counts[d.base]=(counts[d.base]||0)+1;
+    if(d.extra) counts[d.extra]=(counts[d.extra]||0)+1;
+    if(d.prod){ prod_pts+=d.prod.points; kg+=d.prod.kg; if(d.prod.preset==='manual') manual_pts+=d.prod.points; }
+    if(d.combo!=null){ combo_pts+=d.combo; combo++; }
+  });
+  const points=Math.round((prod_pts+combo_pts)*100)/100;
+  return {...counts, prod_points:Math.round(prod_pts*100)/100, combo_points:Math.round(combo_pts*100)/100,
+    points, money:Math.round(points*rate), rate, manual_points:Math.round(manual_pts*100)/100,
+    kg:Math.round(kg), combo};
+}
+function syncCache(){ const key=monthKey(year,month); if(monthCache[key]) monthCache[key]={days:currentDays,stats:recomputeStats(currentDays)}; }
 function renderStats(s){
   $('stats').innerHTML=STATS.map(([n,k])=>`<div class="stat">${n}<b>${s[k]||0}</b></div>`).join('')+`<div class="stat wide">⭐ Баллы за месяц<b>${fmt(s.points||0)}</b>${s.kg?' · '+fmt(s.kg)+' кг':''}${s.combo?' · 🤝 '+s.combo+' ('+fmt(s.combo_points||0)+' б.)':''}</div>`;
 }
@@ -250,11 +283,23 @@ function openModal(d){
   $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('modal').style.display='flex';
 }
 function closeModal(){$('modal').style.display='none'}
-async function save(kind){
-  if(busy||!selected)return; busy=true;
-  try{await api('/api/shift',{method:'POST',body:JSON.stringify({date:selected.date,kind})}); closeModal(); await load()}
-  catch(e){closeModal(); showError(e)}
-  finally{busy=false}
+const OVERRIDES=new Set(['day','night','recovery','off']);
+const EXTRAS_SET=new Set(['extra_day','extra_night']);
+function save(kind){
+  if(!selected)return;
+  const d=findDay(selected.date); if(!d)return;
+  const prevBase=d.base, prevExtra=d.extra;
+  if(kind==='reset'||(OVERRIDES.has(kind)&&kind===d.auto)){ d.base=d.auto; d.extra=null; }
+  else if(OVERRIDES.has(kind)){ d.base=kind; d.extra=null; }
+  else if(EXTRAS_SET.has(kind)){ d.base=d.auto; d.extra=kind; }
+  selected=d; syncCache();
+  render(currentDays); const s=recomputeStats(currentDays); renderStats(s); renderMoney(s);
+  closeModal();
+  api('/api/shift',{method:'POST',body:JSON.stringify({date:d.date,kind})}).catch(e=>{
+    d.base=prevBase; d.extra=prevExtra; syncCache();
+    render(currentDays); const s2=recomputeStats(currentDays); renderStats(s2); renderMoney(s2);
+    toast('Не сохранилось: '+e.message);
+  });
 }
 function openProd(){
   const p=selected.prod;
@@ -302,17 +347,27 @@ $('inPts').oninput=e=>{
   document.querySelectorAll('#presetRow button').forEach(b=>b.classList.remove('on'));
   upd(false);
 };
-async function saveProd(del){
-  if(busy)return; busy=true;
+function saveProd(del){
+  const d=findDay(selected.date); if(!d)return;
+  const prevProd=d.prod;
   const pts=parseFloat($('inPts').value)||0;
-  let body={date:selected.date,preset:'none',plan_kg:0,pallets:{}};
+  let body={date:d.date,preset:'none',plan_kg:0,pallets:{}}, newProd=null;
   if(!del){
-    if(pd.manual||!pd.preset){ if(pts) body={date:selected.date,preset:'manual',plan_kg:0,pallets:{points:pts}} }
-    else body={date:selected.date,preset:pd.preset,plan_kg:pd.plan,pallets:pd.pallets};
+    if(pd.manual||!pd.preset){
+      if(pts){ body={date:d.date,preset:'manual',plan_kg:0,pallets:{points:pts}}; newProd={preset:'manual',points:Math.round(pts*100)/100,kg:0}; }
+    } else {
+      body={date:d.date,preset:pd.preset,plan_kg:pd.plan,pallets:pd.pallets};
+      const c=calc(); newProd={preset:pd.preset,points:Math.round(c.pts*100)/100,kg:Math.round(c.kg*10)/10};
+    }
   }
-  try{await api('/api/production',{method:'POST',body:JSON.stringify(body)});closeModal();await load()}
-  catch(e){closeModal();showError(e)}
-  finally{busy=false}
+  d.prod=newProd; selected=d; syncCache();
+  render(currentDays); const s=recomputeStats(currentDays); renderStats(s); renderMoney(s);
+  closeModal();
+  api('/api/production',{method:'POST',body:JSON.stringify(body)}).catch(e=>{
+    d.prod=prevProd; syncCache();
+    render(currentDays); const s2=recomputeStats(currentDays); renderStats(s2); renderMoney(s2);
+    toast('Не сохранилось: '+e.message);
+  });
 }
 function renderMoney(s){
   rate=s.rate||rate;
@@ -327,11 +382,18 @@ function openCombo(){
   $('sheetDay').style.display='none';$('sheetCombo').style.display='block';comboRes();
 }
 function comboRes(){const v=parseFloat($('inCombo').value)||0;$('comboRes').innerHTML=`Деньги: <b>${rub(v*rate)}</b>`}
-async function saveCombo(on){
-  if(busy)return; busy=true;
-  try{await api('/api/combo',{method:'POST',body:JSON.stringify({date:selected.date,on,points:parseFloat($('inCombo').value)||0})});closeModal();await load()}
-  catch(e){closeModal();showError(e)}
-  finally{busy=false}
+function saveCombo(on){
+  const d=findDay(selected.date); if(!d)return;
+  const prevCombo=d.combo;
+  const pts=parseFloat($('inCombo').value)||0;
+  d.combo=on?pts:null; selected=d; syncCache();
+  render(currentDays); const s=recomputeStats(currentDays); renderStats(s); renderMoney(s);
+  closeModal();
+  api('/api/combo',{method:'POST',body:JSON.stringify({date:d.date,on,points:pts})}).catch(e=>{
+    d.combo=prevCombo; syncCache();
+    render(currentDays); const s2=recomputeStats(currentDays); renderStats(s2); renderMoney(s2);
+    toast('Не сохранилось: '+e.message);
+  });
 }
 $('inCombo').oninput=comboRes;
 $('comboBtn').onclick=openCombo;$('comboSave').onclick=()=>saveCombo(true);$('comboDel').onclick=()=>saveCombo(false);
