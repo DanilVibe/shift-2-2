@@ -88,6 +88,15 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  background:#3a1d22;color:#ffb4b4;padding:11px 16px;border-radius:12px;font-size:13px;max-width:90vw;
  box-shadow:0 10px 24px -8px #000c;transition:opacity .25s,transform .25s;z-index:30;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.goal{background:var(--card);border-radius:16px;padding:14px;margin-top:10px}
+.goal-head{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);margin-bottom:8px}
+.goal-head button{background:none;border:0;color:var(--accent);font-size:13px;padding:4px}
+.goal-bar{height:10px;border-radius:999px;background:#101826;overflow:hidden}
+.goal-bar i{display:block;height:100%;background:linear-gradient(90deg,#3fae7a,var(--gold));border-radius:999px;transition:width .5s}
+.goal-text{margin-top:8px;font-size:13px;color:var(--muted);line-height:1.5}
+.goal-text b{color:var(--text)}
+.goal-empty{text-align:center;padding:4px 0}
+.goal-empty button{width:100%;padding:12px;border:0;border-radius:12px;background:var(--card2);color:var(--text);font-size:14px}
 </style>
 </head>
 <body>
@@ -100,10 +109,11 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="grid" id="calendar"></div>
 <div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
 <div class="money" id="money"></div>
+<div class="goal" id="goal"></div>
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 10 · быстрый отклик</div>
+<div class="ver">версия 11 · цель на месяц</div>
 <div class="toast" id="toast"></div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
@@ -136,6 +146,14 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  <div class="row">
   <button class="gold wide" id="prodSave">Сохранить</button>
   <button id="prodDel">Удалить</button><button id="prodBack">Назад</button>
+ </div>
+</div>
+<div class="sheet" id="sheetGoal" style="display:none">
+ <h3>🎯 Цель на месяц</h3><p>Сколько хотите заработать в этом месяце</p>
+ <div class="field"><span>Цель, ₽</span><input id="inGoal" type="number" inputmode="decimal" placeholder="100000"></div>
+ <div class="row">
+  <button class="gold wide" id="goalSave">Сохранить</button>
+  <button id="goalClear">Убрать цель</button><button id="goalCancel">Отмена</button>
  </div>
 </div></div>
 
@@ -191,7 +209,7 @@ const ICONS={day:'☀️',night:'🌙',recovery:'😴',off:'🟢',extra_day:'⭐
 const STATS=[['☀️ Дни','day'],['🌙 Ночи','night'],['😴 Отсыпные','recovery'],['🟢 Выходные','off'],['⭐☀️ Доп. дни','extra_day'],['⭐🌙 Доп. ночи','extra_night']];
 const $=id=>document.getElementById(id);
 let year=new Date().getFullYear(), month=new Date().getMonth()+1, selected=null, busy=false;
-let currentDays=[], monthCache={}, loadSeq=0;
+let currentDays=[], monthCache={}, loadSeq=0, currentGoal=null;
 function monthKey(y,m){return y+'-'+m}
 function findDay(dt){return currentDays.find(d=>d.date===dt)}
 let toastTimer=null;
@@ -230,13 +248,13 @@ async function load(){
   $('month').textContent=MONTHS[m-1]+' '+y;
   $('statsTitle').textContent='Статистика: '+MONTHS[m-1].toLowerCase()+' '+y;
   const cached=monthCache[key];
-  if(cached){ currentDays=cached.days; render(cached.days); renderStats(cached.stats); renderMoney(cached.stats); }
+  if(cached){ currentDays=cached.days; render(cached.days); renderStats(cached.stats); renderMoney(cached.stats); renderGoal(cached.goal); }
   try{
     if(!presets) presets=await api('/api/presets');
     const data=await api(`/api/month?year=${y}&month=${m}`);
     if(mySeq!==loadSeq || y!==year || m!==month) return; // пользователь уже успел уйти на другой месяц
     monthCache[key]=data; currentDays=data.days;
-    render(data.days); renderStats(data.stats); renderMoney(data.stats);
+    render(data.days); renderStats(data.stats); renderMoney(data.stats); renderGoal(data.goal);
   }catch(e){ if(!cached) showError(e); else toast('Не удалось обновить данные: '+e.message); }
 }
 function render(days){
@@ -280,7 +298,7 @@ function openModal(d){
   const [y,m,dd]=d.date.split('-').map(Number);
   $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
   $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
-  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('modal').style.display='flex';
+  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('modal').style.display='flex';
 }
 function closeModal(){$('modal').style.display='none'}
 const OVERRIDES=new Set(['day','night','recovery','off']);
@@ -309,7 +327,7 @@ function openProd(){
     else{pd.preset=p.preset;pd.plan=p.plan;pd.pallets={...p.pallets}}
   }
   $('prodTitle').textContent='⭐ '+$('pickedTitle').textContent;
-  $('sheetDay').style.display='none';$('sheetProd').style.display='block';
+  $('sheetDay').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetProd').style.display='block';
   drawProd();
 }
 function calc(){
@@ -369,6 +387,47 @@ function saveProd(del){
     toast('Не сохранилось: '+e.message);
   });
 }
+function renderGoal(g){
+  currentGoal=g;
+  const box=$('goal');
+  if(!g){
+    box.innerHTML=`<div class="goal-empty"><button id="goalSetBtn">🎯 Поставить цель на месяц</button></div>`;
+    $('goalSetBtn').onclick=openGoal;
+    return;
+  }
+  box.innerHTML=`<div class="goal-head"><span>🎯 Цель: ${rub(g.target_money)}</span><button id="goalEditBtn">Изменить</button></div>
+   <div class="goal-bar"><i style="width:${g.progress}%"></i></div>
+   <div class="goal-text">${g.reached
+      ? 'Цель выполнена 🎉 Заработано '+rub(g.earned)
+      : 'Осталось <b>'+rub(g.remaining_money)+'</b>'+(g.remaining_workdays>0?' за <b>'+g.remaining_workdays+'</b> раб. смен — по <b>'+rub(g.per_shift)+'</b> за смену':' — рабочих смен в этом месяце больше нет')}</div>`;
+  $('goalEditBtn').onclick=openGoal;
+}
+function openGoal(){
+  $('inGoal').value=currentGoal?currentGoal.target_money:'';
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';
+  $('sheetGoal').style.display='block'; $('modal').style.display='flex';
+}
+function applyGoal(target){
+  const key=monthKey(year,month);
+  const prevGoal=currentGoal;
+  const stats=recomputeStats(currentDays);
+  currentGoal = target>0 ? computeGoalLocal(target, stats) : null;
+  renderGoal(currentGoal);
+  if(monthCache[key]) monthCache[key].goal=currentGoal;
+  $('modal').style.display='none';
+  api('/api/goal',{method:'POST',body:JSON.stringify({year,month,target_money:target})}).catch(e=>{
+    currentGoal=prevGoal; renderGoal(currentGoal);
+    if(monthCache[key]) monthCache[key].goal=currentGoal;
+    toast('Не сохранилось: '+e.message);
+  });
+}
+function computeGoalLocal(target, stats){
+  // грубая клиентская оценка для мгновенного отклика; сервер пересчитает точнее при следующей загрузке месяца
+  const earned=stats.money||0;
+  const progress=target>0?Math.min(100,Math.round(earned/target*100)):0;
+  const remaining=Math.max(0, target-earned);
+  return {target_money:target, earned, remaining_money:remaining, progress, remaining_workdays:null, per_shift:null, reached:earned>=target};
+}
 function renderMoney(s){
   rate=s.rate||rate;
   $('money').innerHTML=`<small>💰 Заработок за ${MONTHS[month-1].toLowerCase()}</small><div class="sum" id="sum">${rub(s.money||0)}</div><div class="chips"><span class="chip">⭐ ${fmt(s.points||0)} б.</span><span class="chip">1 балл = ${rub(rate)}</span><span class="chip">4 балла = ${rub(rate*4)}</span></div>`;
@@ -379,7 +438,7 @@ function renderMoney(s){
 function openCombo(){
   $('comboTitle').textContent='🤝 '+$('pickedTitle').textContent;
   $('inCombo').value=selected.combo!=null?selected.combo:'';
-  $('sheetDay').style.display='none';$('sheetCombo').style.display='block';comboRes();
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetGoal').style.display='none';$('sheetCombo').style.display='block';comboRes();
 }
 function comboRes(){const v=parseFloat($('inCombo').value)||0;$('comboRes').innerHTML=`Деньги: <b>${rub(v*rate)}</b>`}
 function saveCombo(on){
@@ -401,6 +460,9 @@ $('comboBack').onclick=()=>{$('sheetCombo').style.display='none';$('sheetDay').s
 $('prodBtn').onclick=openProd;
 $('prodSave').onclick=()=>saveProd(false);$('prodDel').onclick=()=>saveProd(true);
 $('prodBack').onclick=()=>{$('sheetProd').style.display='none';$('sheetDay').style.display='block'};
+$('goalSave').onclick=()=>applyGoal(parseFloat(($('inGoal').value||'0').replace(',','.'))||0);
+$('goalClear').onclick=()=>applyGoal(0);
+$('goalCancel').onclick=()=>{$('modal').style.display='none'};
 $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
 $('loginBtn').onclick=tryLoginCode;
 $('loginCode').addEventListener('keydown',e=>{if(e.key==='Enter')tryLoginCode()});
