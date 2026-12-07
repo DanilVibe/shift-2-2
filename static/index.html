@@ -97,6 +97,31 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .goal-text b{color:var(--text)}
 .goal-empty{text-align:center;padding:4px 0}
 .goal-empty button{width:100%;padding:12px;border:0;border-radius:12px;background:var(--card2);color:var(--text);font-size:14px}
+.settings-wrap{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.settings-wrap h4{font-size:14px;color:var(--muted);margin:18px 0 8px;font-weight:700;text-transform:uppercase;letter-spacing:.3px}
+.settings-wrap h4:first-child{margin-top:4px}
+.cycle-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.cycle-step{display:flex;align-items:center;gap:4px;background:#101826;border-radius:10px;padding:4px 4px 4px 8px}
+.cycle-step select{background:transparent;border:0;color:var(--text);font-size:14px;padding:6px 2px}
+.cycle-step select option{background:var(--card)}
+.cycle-step button{background:none;border:0;color:#8a6a6a;font-size:16px;padding:4px 6px;line-height:1}
+.addStep{background:#101826;border:1px dashed #334;border-radius:10px;color:var(--muted);padding:9px 14px;font-size:14px}
+.quickCycle{display:flex;gap:6px;margin-bottom:8px}
+.quickCycle button{flex:1;background:#101826;border:0;border-radius:10px;color:var(--muted);padding:8px;font-size:12px}
+.product-card{background:#101826;border-radius:14px;padding:12px;margin-bottom:10px}
+.product-card input{width:100%;background:#0c131e;border:1px solid #223049;border-radius:10px;color:var(--text);
+ font-size:14px;padding:9px 10px;margin-bottom:6px}
+.product-card .row2{display:flex;gap:6px}
+.product-card .row2 input{flex:1}
+.product-card .item-row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.product-card .item-row input{margin-bottom:0}
+.product-card .item-row button{background:none;border:0;color:#8a6a6a;font-size:16px;padding:0 4px}
+.product-card .mini{background:none;border:0;color:var(--accent);font-size:12px;padding:4px 0;text-align:left}
+.product-card .delProduct{background:none;border:0;color:#d98b8b;font-size:12px;margin-top:2px}
+.addProduct{width:100%;background:#101826;border:1px dashed #334;border-radius:12px;color:var(--muted);padding:12px;font-size:14px;margin-bottom:6px}
+.settings-wrap label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}
+.settings-wrap .field2{margin-bottom:14px}
+.settings-wrap .field2 input{width:100%;background:#101826;border:1px solid #223049;border-radius:12px;color:var(--text);font-size:16px;padding:12px}
 </style>
 </head>
 <body>
@@ -105,6 +130,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  <button class="nav" id="prev" aria-label="Предыдущий месяц">‹</button>
  <div class="month" id="month"></div>
  <button class="nav" id="next" aria-label="Следующий месяц">›</button>
+ <button class="nav" id="settingsBtn" aria-label="Настройки">⚙️</button>
 </header>
 <div class="grid" id="calendar"></div>
 <div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
@@ -113,7 +139,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 11 · цель на месяц</div>
+<div class="ver">версия 12 · свои настройки</div>
 <div class="toast" id="toast"></div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
@@ -146,6 +172,29 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  <div class="row">
   <button class="gold wide" id="prodSave">Сохранить</button>
   <button id="prodDel">Удалить</button><button id="prodBack">Назад</button>
+ </div>
+</div>
+<div class="sheet" id="sheetSettings" style="display:none;flex-direction:column;max-height:92vh">
+ <h3>⚙️ Настройки</h3>
+ <div class="settings-wrap">
+  <h4>Цикл смен</h4>
+  <div class="field2"><label>Первый день цикла начинается с даты</label><input id="setAnchor" type="date"></div>
+  <div class="quickCycle">
+   <button data-q="22">2 через 2</button>
+   <button data-q="33">3 через 3</button>
+   <button data-q="11">Сутки / трое</button>
+  </div>
+  <div class="cycle-row" id="cycleRow"></div>
+  <button class="addStep" id="addStepBtn">+ Добавить шаг цикла</button>
+  <div class="field2" style="margin-top:16px"><label>Рубля за 1 балл</label><input id="setRate" type="number" inputmode="decimal"></div>
+
+  <h4>Продукция</h4>
+  <div id="productsList"></div>
+  <button class="addProduct" id="addProductBtn">+ Добавить продукт</button>
+ </div>
+ <div class="row" style="margin-top:14px">
+  <button class="gold wide" id="settingsSave">Сохранить</button>
+  <button class="wide" id="settingsCancel">Отмена</button>
  </div>
 </div>
 <div class="sheet" id="sheetGoal" style="display:none">
@@ -298,7 +347,7 @@ function openModal(d){
   const [y,m,dd]=d.date.split('-').map(Number);
   $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
   $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
-  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('modal').style.display='flex';
+  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('modal').style.display='flex';
 }
 function closeModal(){$('modal').style.display='none'}
 const OVERRIDES=new Set(['day','night','recovery','off']);
@@ -327,7 +376,7 @@ function openProd(){
     else{pd.preset=p.preset;pd.plan=p.plan;pd.pallets={...p.pallets}}
   }
   $('prodTitle').textContent='⭐ '+$('pickedTitle').textContent;
-  $('sheetDay').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetProd').style.display='block';
+  $('sheetDay').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetProd').style.display='block';
   drawProd();
 }
 function calc(){
@@ -404,14 +453,14 @@ function renderGoal(g){
 }
 function openGoal(){
   $('inGoal').value=currentGoal?currentGoal.target_money:'';
-  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetSettings').style.display='none';
   $('sheetGoal').style.display='block'; $('modal').style.display='flex';
 }
 function applyGoal(target){
   const key=monthKey(year,month);
   const prevGoal=currentGoal;
   const stats=recomputeStats(currentDays);
-  currentGoal = target>0 ? computeGoalLocal(target, stats) : null;
+  currentGoal = target>0 ? computeGoalLocal(target, stats, currentDays) : null;
   renderGoal(currentGoal);
   if(monthCache[key]) monthCache[key].goal=currentGoal;
   $('modal').style.display='none';
@@ -421,12 +470,16 @@ function applyGoal(target){
     toast('Не сохранилось: '+e.message);
   });
 }
-function computeGoalLocal(target, stats){
-  // грубая клиентская оценка для мгновенного отклика; сервер пересчитает точнее при следующей загрузке месяца
+function computeGoalLocal(target, stats, days){
+  // точный клиентский расчёт, зеркалит build_goal() на сервере — остаток смен считаем сами,
+  // чтобы не ждать следующей фоновой загрузки месяца для правильного числа
   const earned=stats.money||0;
   const progress=target>0?Math.min(100,Math.round(earned/target*100)):0;
   const remaining=Math.max(0, target-earned);
-  return {target_money:target, earned, remaining_money:remaining, progress, remaining_workdays:null, per_shift:null, reached:earned>=target};
+  const todayISO=localISO(new Date());
+  const remaining_workdays=(days||[]).filter(d=>d.date>=todayISO&&(d.auto==='day'||d.auto==='night')).length;
+  const per_shift=remaining_workdays>0?Math.round(remaining/remaining_workdays):null;
+  return {target_money:target, earned, remaining_money:remaining, progress, remaining_workdays, per_shift, reached:earned>=target};
 }
 function renderMoney(s){
   rate=s.rate||rate;
@@ -438,7 +491,7 @@ function renderMoney(s){
 function openCombo(){
   $('comboTitle').textContent='🤝 '+$('pickedTitle').textContent;
   $('inCombo').value=selected.combo!=null?selected.combo:'';
-  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetGoal').style.display='none';$('sheetCombo').style.display='block';comboRes();
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetCombo').style.display='block';comboRes();
 }
 function comboRes(){const v=parseFloat($('inCombo').value)||0;$('comboRes').innerHTML=`Деньги: <b>${rub(v*rate)}</b>`}
 function saveCombo(on){
@@ -463,6 +516,132 @@ $('prodBack').onclick=()=>{$('sheetProd').style.display='none';$('sheetDay').sty
 $('goalSave').onclick=()=>applyGoal(parseFloat(($('inGoal').value||'0').replace(',','.'))||0);
 $('goalClear').onclick=()=>applyGoal(0);
 $('goalCancel').onclick=()=>{$('modal').style.display='none'};
+
+// ---- Настройки: свой цикл смен и своя продукция --------------------------
+const CYCLE_LABELS={day:'☀️ День',night:'🌙 Ночь',recovery:'😴 Отсыпной',off:'🟢 Выходной'};
+let settingsState=null; // {anchor, cycle:[...], rate, products:[...]}
+let idCounter=1;
+function newId(){return 'n'+(idCounter++)}
+
+async function openSettings(){
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';
+  $('sheetCombo').style.display='none';$('sheetGoal').style.display='none';
+  $('sheetSettings').style.display='flex'; $('modal').style.display='flex';
+  try{
+    const data=await api('/api/settings');
+    settingsState={
+      anchor:data.anchor, rate:data.rate,
+      cycle:data.cycle.slice(),
+      products:data.products.map(p=>({
+        key:p.key, name:p.name, plan:p.plan, points:p.points,
+        items:p.items.map(i=>({...i, _id:newId()}))
+      }))
+    };
+    $('setAnchor').value=settingsState.anchor;
+    $('setRate').value=settingsState.rate;
+    renderCycleEditor();
+    renderProductsEditor();
+  }catch(e){
+    toast('Не удалось загрузить настройки: '+e.message);
+    $('modal').style.display='none';
+  }
+}
+
+function renderCycleEditor(){
+  $('cycleRow').innerHTML=settingsState.cycle.map((c,i)=>`
+    <div class="cycle-step">
+      <select data-i="${i}">
+        ${Object.entries(CYCLE_LABELS).map(([k,l])=>`<option value="${k}" ${k===c?'selected':''}>${l}</option>`).join('')}
+      </select>
+      <button data-rm="${i}">×</button>
+    </div>`).join('');
+  $('cycleRow').querySelectorAll('select').forEach(s=>s.onchange=()=>{settingsState.cycle[+s.dataset.i]=s.value});
+  $('cycleRow').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{
+    if(settingsState.cycle.length<=1)return;
+    settingsState.cycle.splice(+b.dataset.rm,1); renderCycleEditor();
+  });
+}
+
+function renderProductsEditor(){
+  $('productsList').innerHTML=settingsState.products.map((p,pi)=>`
+    <div class="product-card" data-pi="${pi}">
+      <input data-f="name" placeholder="Название продукта" value="${p.name.replace(/"/g,'&quot;')}">
+      <div class="row2">
+        <input data-f="plan" type="number" inputmode="decimal" placeholder="План, кг" value="${p.plan||''}">
+        <input data-f="points" type="number" inputmode="decimal" placeholder="Баллов за план" value="${p.points||''}">
+      </div>
+      ${p.items.map((it,ii)=>`
+        <div class="item-row" data-ii="${ii}">
+          <input data-if="name" placeholder="Компонент" value="${it.name.replace(/"/g,'&quot;')}">
+          <input data-if="kg" type="number" inputmode="decimal" placeholder="кг/поддон" value="${it.kg||''}" style="max-width:90px">
+          <button data-rmitem="${ii}">×</button>
+        </div>`).join('')}
+      <button class="mini" data-additem>+ компонент (для смешанной продукции)</button>
+      <button class="delProduct" data-delproduct>Удалить продукт</button>
+    </div>`).join('');
+
+  $('productsList').querySelectorAll('.product-card').forEach(card=>{
+    const pi=+card.dataset.pi, p=settingsState.products[pi];
+    card.querySelectorAll('[data-f]').forEach(inp=>inp.oninput=()=>{
+      const f=inp.dataset.f;
+      p[f]=(f==='plan'||f==='points')?(parseFloat(inp.value)||0):inp.value;
+    });
+    card.querySelectorAll('[data-if]').forEach(inp=>{
+      const row=inp.closest('[data-ii]'); const ii=+row.dataset.ii; const it=p.items[ii];
+      inp.oninput=()=>{ const f=inp.dataset.if; it[f]=f==='kg'?(parseFloat(inp.value)||0):inp.value; };
+    });
+    card.querySelectorAll('[data-rmitem]').forEach(b=>b.onclick=()=>{
+      if(p.items.length<=1)return; p.items.splice(+b.dataset.rmitem,1); renderProductsEditor();
+    });
+    card.querySelector('[data-additem]').onclick=()=>{
+      p.items.push({key:newId(),name:'',kg:0,_id:newId()}); renderProductsEditor();
+    };
+    card.querySelector('[data-delproduct]').onclick=()=>{
+      settingsState.products.splice(pi,1); renderProductsEditor();
+    };
+  });
+}
+
+$('addStepBtn').onclick=()=>{ settingsState.cycle.push('day'); renderCycleEditor(); };
+document.querySelectorAll('.quickCycle [data-q]').forEach(b=>b.onclick=()=>{
+  const presets={'22':['day','night','recovery','off'],'33':['day','day','day','off','off','off'],'11':['day','off','off','off']};
+  settingsState.cycle=presets[b.dataset.q].slice(); renderCycleEditor();
+});
+$('addProductBtn').onclick=()=>{
+  settingsState.products.push({key:'p'+newId(),name:'',plan:0,points:4,items:[{key:newId(),name:'',kg:0,_id:newId()}]});
+  renderProductsEditor();
+};
+
+async function saveSettings(){
+  if(!settingsState)return;
+  const anchor=$('setAnchor').value, rate=parseFloat($('setRate').value)||0;
+  if(!anchor){ toast('Укажите дату начала цикла'); return; }
+  if(rate<=0){ toast('Укажите ставку за балл'); return; }
+  const products=settingsState.products.filter(p=>p.name.trim());
+  for(const p of products){
+    if(!(p.plan>0)){ toast('У продукта «'+p.name+'» не указан план'); return; }
+    if(!(p.points>0)){ toast('У продукта «'+p.name+'» не указаны баллы за план'); return; }
+    if(!p.items.some(i=>i.name.trim()&&i.kg>0)){ toast('У продукта «'+p.name+'» заполните компонент (название и кг)'); return; }
+  }
+  const cleanProducts=products.map(p=>({
+    key:p.key, name:p.name.trim(), plan:p.plan, points:p.points,
+    items:p.items.filter(i=>i.name.trim()&&i.kg>0).map(i=>({key:i.key,name:i.name.trim(),kg:i.kg}))
+  }));
+  try{
+    await api('/api/settings',{method:'POST',body:JSON.stringify({anchor,cycle:settingsState.cycle,rate})});
+    await api('/api/products',{method:'POST',body:JSON.stringify({products:cleanProducts})});
+    presets=null; monthCache={}; // старые кэши месяцев и продукции больше не годятся
+    $('modal').style.display='none';
+    await load();
+    toast('Настройки сохранены');
+  }catch(e){
+    toast('Не удалось сохранить: '+e.message);
+  }
+}
+$('settingsBtn').onclick=openSettings;
+$('settingsSave').onclick=saveSettings;
+$('settingsCancel').onclick=()=>{$('modal').style.display='none'};
+
 $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
 $('loginBtn').onclick=tryLoginCode;
 $('loginCode').addEventListener('keydown',e=>{if(e.key==='Enter')tryLoginCode()});
