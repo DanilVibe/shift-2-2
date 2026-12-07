@@ -111,6 +111,14 @@ async def init_db():
         await db.run("""CREATE TABLE IF NOT EXISTS goals (
             user_id BIGINT NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL,
             target_money DOUBLE PRECISION NOT NULL, PRIMARY KEY(user_id, year, month))""")
+        await db.run("""CREATE TABLE IF NOT EXISTS user_settings (
+            user_id BIGINT PRIMARY KEY, anchor_date TEXT NOT NULL,
+            cycle TEXT NOT NULL, rate_per_point DOUBLE PRECISION NOT NULL)""")
+        await db.run("""CREATE TABLE IF NOT EXISTS custom_presets (
+            user_id BIGINT NOT NULL, preset_key TEXT NOT NULL, name TEXT NOT NULL,
+            plan_kg DOUBLE PRECISION NOT NULL, points_per_plan DOUBLE PRECISION NOT NULL,
+            items TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(user_id, preset_key))""")
         if not USE_PG:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
@@ -143,8 +151,8 @@ PRESETS = {
 }
 
 
-def calc_prod(preset: str, plan: float, pallets: dict):
-    p = PRESETS[preset]
+def calc_prod(preset: str, plan: float, pallets: dict, presets: dict = None):
+    p = (presets or PRESETS)[preset]
     if p.get("manual"):
         return 0.0, round(float(pallets.get("points", 0) or 0), 2)
     kg = sum(float(pallets.get(i["key"], 0) or 0) * i["kg"] for i in p["items"])
@@ -152,29 +160,75 @@ def calc_prod(preset: str, plan: float, pallets: dict):
     return round(kg, 1), points
 
 
-def base_shift(d: date) -> str:
-    return CYCLE[(d - ANCHOR).days % 4]
+def base_shift(d: date, anchor: date = None, cycle: list = None) -> str:
+    anchor = anchor if anchor is not None else ANCHOR
+    cycle = cycle if cycle else CYCLE
+    return cycle[(d - anchor).days % len(cycle)]
 
 
-async def load_prod(db: DB, user_id: int, first: date, last: date) -> dict:
+DEFAULT_PRESETS = PRESETS  # оставляем как стартовый набор для новых пользователей
+
+
+async def get_settings(db: DB, user_id: int) -> dict:
+    """Настройки цикла и ставки пользователя. Если он их не менял — те же
+    значения, что были раньше зашиты в коде, так что ничего не меняется,
+    пока человек сам не откроет экран настроек."""
+    rows = await db.fetch(
+        "SELECT anchor_date, cycle, rate_per_point FROM user_settings WHERE user_id=?", user_id)
+    if not rows:
+        return {"anchor": ANCHOR, "cycle": list(CYCLE), "rate": RATE}
+    anchor_s, cycle_s, rate = rows[0]
+    try:
+        cycle = json.loads(cycle_s)
+        if not cycle or not all(c in OVERRIDES for c in cycle):
+            cycle = list(CYCLE)
+    except Exception:
+        cycle = list(CYCLE)
+    try:
+        anchor = date.fromisoformat(str(anchor_s))
+    except Exception:
+        anchor = ANCHOR
+    return {"anchor": anchor, "cycle": cycle, "rate": float(rate)}
+
+
+async def get_presets(db: DB, user_id: int) -> dict:
+    """Продукция пользователя. Пока он не открыл настройки и не сохранил
+    свою — использует тот же набор, что был зашит в коде изначально."""
+    rows = await db.fetch(
+        "SELECT preset_key, name, plan_kg, points_per_plan, items FROM custom_presets "
+        "WHERE user_id=? ORDER BY sort_order, preset_key", user_id)
+    if not rows:
+        return DEFAULT_PRESETS
+    out = {}
+    for key, name, plan, pts, items_j in rows:
+        try:
+            items = json.loads(items_j)
+        except Exception:
+            items = []
+        out[key] = {"name": name, "plan": plan, "points": pts, "items": items}
+    out["manual"] = {"name": "Баллы вручную", "plan": 0, "points": 0, "manual": True, "items": []}
+    return out
+
+
+async def load_prod(db: DB, user_id: int, first: date, last: date, presets: dict) -> dict:
     rows = await db.fetch(
         "SELECT shift_date, preset, plan_kg, pallets FROM production "
         "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, first.isoformat(), last.isoformat())
     out = {}
     for sd, pr, plan, pj in rows:
-        if pr not in PRESETS:
+        if pr not in presets:
             continue
         pal = json.loads(pj or "{}")
-        kg, pts = calc_prod(pr, plan, pal)
-        out[sd] = {"preset": pr, "name": PRESETS[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
+        kg, pts = calc_prod(pr, plan, pal, presets)
+        out[sd] = {"preset": pr, "name": presets[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
     return out
 
 
-async def load_month(db: DB, user_id: int, first: date, last: date):
+async def load_month(db: DB, user_id: int, first: date, last: date, presets: dict):
     a, b = first.isoformat(), last.isoformat()
     saved = {r[0]: r[1] for r in await db.fetch(
         "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)}
-    prod = await load_prod(db, user_id, first, last)
+    prod = await load_prod(db, user_id, first, last, presets)
     combos = {r[0]: float(r[1]) for r in await db.fetch(
         "SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)}
     return saved, prod, combos
@@ -367,8 +421,9 @@ async def health():
 
 
 @app.get("/api/presets")
-async def presets():
-    return PRESETS
+async def presets(user_id: int = Depends(get_user)):
+    async with get_db() as db:
+        return await get_presets(db, user_id)
 
 
 class LoginRequest(BaseModel):
@@ -398,10 +453,10 @@ async def create_session(payload: LoginRequest, request: Request):
     return {"token": token}
 
 
-def build_days(saved, prod, combos, first, last):
+def build_days(saved, prod, combos, first, last, anchor, cycle):
     days, d = [], first
     while d <= last:
-        iso, auto = d.isoformat(), base_shift(d)
+        iso, auto = d.isoformat(), base_shift(d, anchor, cycle)
         kind = saved.get(iso)
         days.append({
             "date": iso,
@@ -415,14 +470,14 @@ def build_days(saved, prod, combos, first, last):
     return days
 
 
-def build_goal(target_money: float, stats: dict, first: date, last: date):
+def build_goal(target_money: float, stats: dict, first: date, last: date, anchor, cycle):
     if not target_money or target_money <= 0:
         return None
     today = date.today()
     remaining_workdays = 0
     d = max(first, today)
     while d <= last:
-        if base_shift(d) in ("day", "night"):
+        if base_shift(d, anchor, cycle) in ("day", "night"):
             remaining_workdays += 1
         d += timedelta(days=1)
     earned = stats.get("money", 0)
@@ -440,12 +495,12 @@ def build_goal(target_money: float, stats: dict, first: date, last: date):
     }
 
 
-def build_stats(saved, prod, combos, first, last):
+def build_stats(saved, prod, combos, first, last, anchor, cycle, rate):
     counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
     d = first
     while d <= last:
         kind = saved.get(d.isoformat())
-        counts[kind if kind in OVERRIDES else base_shift(d)] += 1
+        counts[kind if kind in OVERRIDES else base_shift(d, anchor, cycle)] += 1
         if kind in EXTRAS:
             counts[kind] += 1
         d += timedelta(days=1)
@@ -454,8 +509,8 @@ def build_stats(saved, prod, combos, first, last):
     counts["prod_points"] = round(prod_pts, 2)
     counts["combo_points"] = round(combo_pts, 2)
     counts["points"] = round(prod_pts + combo_pts, 2)
-    counts["money"] = round((prod_pts + combo_pts) * RATE)
-    counts["rate"] = RATE
+    counts["money"] = round((prod_pts + combo_pts) * rate)
+    counts["rate"] = rate
     counts["manual_points"] = round(sum(p["points"] for p in prod.values() if p["preset"] == "manual"), 2)
     counts["kg"] = round(sum(p["kg"] for p in prod.values()))
     counts["combo"] = len(combos)
@@ -468,14 +523,17 @@ async def month_combined(year: int, month: int, user_id: int = Depends(get_user)
     чтобы открытие месяца не ждало двух отдельных обращений к серверу."""
     first, last = month_range(year, month)
     async with get_db() as db:
-        saved, prod, combos = await load_month(db, user_id, first, last)
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        saved, prod, combos = await load_month(db, user_id, first, last, presets_d)
         rows = await db.fetch(
             "SELECT target_money FROM goals WHERE user_id=? AND year=? AND month=?", user_id, year, month)
-    stats = build_stats(saved, prod, combos, first, last)
-    goal = build_goal(float(rows[0][0]), stats, first, last) if rows else None
+    anchor, cycle, rate = settings["anchor"], settings["cycle"], settings["rate"]
+    stats = build_stats(saved, prod, combos, first, last, anchor, cycle, rate)
+    goal = build_goal(float(rows[0][0]), stats, first, last, anchor, cycle) if rows else None
     return {
         "year": year, "month": month,
-        "days": build_days(saved, prod, combos, first, last),
+        "days": build_days(saved, prod, combos, first, last, anchor, cycle),
         "stats": stats,
         "goal": goal,
     }
@@ -508,8 +566,11 @@ async def set_goal(payload: GoalUpdate, user_id: int = Depends(get_user)):
 async def calendar(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
     async with get_db() as db:
-        saved, prod, combos = await load_month(db, user_id, first, last)
-    return {"year": year, "month": month, "days": build_days(saved, prod, combos, first, last)}
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        saved, prod, combos = await load_month(db, user_id, first, last, presets_d)
+    return {"year": year, "month": month,
+            "days": build_days(saved, prod, combos, first, last, settings["anchor"], settings["cycle"])}
 
 
 @app.post("/api/shift")
@@ -521,7 +582,8 @@ async def update_shift(payload: ShiftUpdate, user_id: int = Depends(get_user)):
     if payload.kind not in ALLOWED:
         raise HTTPException(400, "Неизвестный тип смены")
     async with get_db() as db:
-        if payload.kind == "reset" or (payload.kind in OVERRIDES and payload.kind == base_shift(d)):
+        settings = await get_settings(db, user_id)
+        if payload.kind == "reset" or (payload.kind in OVERRIDES and payload.kind == base_shift(d, settings["anchor"], settings["cycle"])):
             await db.run("DELETE FROM shifts WHERE user_id=? AND shift_date=?", user_id, d.isoformat())
         else:
             await db.run("INSERT INTO shifts(user_id, shift_date, kind) VALUES(?,?,?) "
@@ -535,8 +597,10 @@ async def update_shift(payload: ShiftUpdate, user_id: int = Depends(get_user)):
 async def stats(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
     async with get_db() as db:
-        saved, prod, combos = await load_month(db, user_id, first, last)
-    return build_stats(saved, prod, combos, first, last)
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        saved, prod, combos = await load_month(db, user_id, first, last, presets_d)
+    return build_stats(saved, prod, combos, first, last, settings["anchor"], settings["cycle"], settings["rate"])
 
 
 @app.post("/api/production")
@@ -549,12 +613,13 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
               "ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
               "plan_kg=excluded.plan_kg, pallets=excluded.pallets")
     async with get_db() as db:
+        presets_d = await get_presets(db, user_id)
         if payload.preset == "none":
             await db.run("DELETE FROM production WHERE user_id=? AND shift_date=?", user_id, d.isoformat())
         else:
-            if payload.preset not in PRESETS:
+            if payload.preset not in presets_d:
                 raise HTTPException(400, "Неизвестная продукция")
-            if PRESETS[payload.preset].get("manual"):
+            if presets_d[payload.preset].get("manual"):
                 try:
                     v = float(payload.pallets.get("points", 0) or 0)
                 except (TypeError, ValueError):
@@ -566,7 +631,7 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                 if not (0 < payload.plan_kg <= 1_000_000):
                     raise HTTPException(400, "Неверный план")
                 clean = {}
-                for i in PRESETS[payload.preset]["items"]:
+                for i in presets_d[payload.preset]["items"]:
                     try:
                         v = float(payload.pallets.get(i["key"], 0) or 0)
                     except (TypeError, ValueError):
@@ -575,6 +640,98 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                         raise HTTPException(400, "Неверное число поддонов")
                     clean[i["key"]] = v
                 await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg), json.dumps(clean))
+        await db.commit()
+    return {"ok": True}
+
+
+class SettingsUpdate(BaseModel):
+    anchor: str          # дата, с которой начинается первый шаг цикла, YYYY-MM-DD
+    cycle: list          # например ["day","night","recovery","off"]
+    rate: float          # рублей за один балл
+
+
+@app.get("/api/settings")
+async def get_settings_ep(user_id: int = Depends(get_user)):
+    async with get_db() as db:
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+    products = [{"key": k, **v} for k, v in presets_d.items() if not v.get("manual")]
+    return {"anchor": settings["anchor"].isoformat(), "cycle": settings["cycle"],
+            "rate": settings["rate"], "products": products}
+
+
+@app.post("/api/settings")
+async def update_settings(payload: SettingsUpdate, user_id: int = Depends(get_user)):
+    try:
+        anchor = date.fromisoformat(payload.anchor)
+    except ValueError:
+        raise HTTPException(400, "Неверная дата начала цикла")
+    cycle = [c for c in payload.cycle if c in OVERRIDES]
+    if not 1 <= len(cycle) <= 14:
+        raise HTTPException(400, "Цикл должен быть от 1 до 14 шагов")
+    if not 1 <= payload.rate <= 1_000_000:
+        raise HTTPException(400, "Неверная ставка за балл")
+    async with get_db() as db:
+        await db.run("INSERT INTO user_settings(user_id, anchor_date, cycle, rate_per_point) VALUES(?,?,?,?) "
+                     "ON CONFLICT(user_id) DO UPDATE SET anchor_date=excluded.anchor_date, "
+                     "cycle=excluded.cycle, rate_per_point=excluded.rate_per_point",
+                     user_id, anchor.isoformat(), json.dumps(cycle), float(payload.rate))
+        await db.commit()
+    return {"ok": True}
+
+
+class ProductItem(BaseModel):
+    key: str
+    name: str
+    kg: float
+
+
+class ProductIn(BaseModel):
+    key: str
+    name: str
+    plan: float
+    points: float = 4
+    items: list[ProductItem]
+
+
+class ProductsUpdate(BaseModel):
+    products: list[ProductIn]
+
+
+@app.post("/api/products")
+async def update_products(payload: ProductsUpdate, user_id: int = Depends(get_user)):
+    if len(payload.products) > 30:
+        raise HTTPException(400, "Слишком много продуктов")
+    seen = set()
+    for p in payload.products:
+        key = p.key.strip().lower()
+        if not key or not p.name.strip():
+            raise HTTPException(400, "У каждого продукта должны быть ключ и название")
+        if key in seen:
+            raise HTTPException(400, f"Повторяющийся ключ продукта: {key}")
+        if key == "manual":
+            raise HTTPException(400, "Ключ 'manual' зарезервирован")
+        seen.add(key)
+        if not (0 < p.plan <= 1_000_000):
+            raise HTTPException(400, f"Неверный план у продукта «{p.name}»")
+        if not (0 < p.points <= 100):
+            raise HTTPException(400, f"Неверные баллы за план у продукта «{p.name}»")
+        if not p.items:
+            raise HTTPException(400, f"У продукта «{p.name}» должен быть хотя бы один компонент")
+        for i in p.items:
+            if not (0 < i.kg <= 100_000):
+                raise HTTPException(400, f"Неверный вес поддона у «{i.name}»")
+    async with get_db() as db:
+        # заменяем весь набор продуктов пользователя разом, чтобы не было
+        # рассинхронизации между тем, что видно на экране, и тем, что в базе
+        await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
+        for idx, p in enumerate(payload.products):
+            key = p.key.strip().lower()
+            items = [{"key": i.key, "name": i.name, "kg": i.kg} for i in p.items]
+            await db.run(
+                "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
+                "VALUES(?,?,?,?,?,?,?)",
+                user_id, key, p.name.strip(), float(p.plan), float(p.points), json.dumps(items), idx)
         await db.commit()
     return {"ok": True}
 
