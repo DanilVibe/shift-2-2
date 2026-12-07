@@ -108,6 +108,9 @@ async def init_db():
             code TEXT PRIMARY KEY, user_id BIGINT NOT NULL, expires_at TEXT NOT NULL)""")
         await db.run("""CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY, user_id BIGINT NOT NULL, created_at TEXT NOT NULL)""")
+        await db.run("""CREATE TABLE IF NOT EXISTS goals (
+            user_id BIGINT NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL,
+            target_money DOUBLE PRECISION NOT NULL, PRIMARY KEY(user_id, year, month))""")
         if not USE_PG:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
@@ -412,6 +415,31 @@ def build_days(saved, prod, combos, first, last):
     return days
 
 
+def build_goal(target_money: float, stats: dict, first: date, last: date):
+    if not target_money or target_money <= 0:
+        return None
+    today = date.today()
+    remaining_workdays = 0
+    d = max(first, today)
+    while d <= last:
+        if base_shift(d) in ("day", "night"):
+            remaining_workdays += 1
+        d += timedelta(days=1)
+    earned = stats.get("money", 0)
+    remaining_money = max(0, target_money - earned)
+    progress = min(100, round(earned / target_money * 100)) if target_money > 0 else 0
+    per_shift = round(remaining_money / remaining_workdays) if remaining_workdays > 0 else None
+    return {
+        "target_money": target_money,
+        "earned": earned,
+        "remaining_money": remaining_money,
+        "progress": progress,
+        "remaining_workdays": remaining_workdays,
+        "per_shift": per_shift,
+        "reached": earned >= target_money,
+    }
+
+
 def build_stats(saved, prod, combos, first, last):
     counts = {"day": 0, "night": 0, "recovery": 0, "off": 0, "extra_night": 0, "extra_day": 0}
     d = first
@@ -436,16 +464,44 @@ def build_stats(saved, prod, combos, first, last):
 
 @app.get("/api/month")
 async def month_combined(year: int, month: int, user_id: int = Depends(get_user)):
-    """Календарь и статистика за один проход: один запрос вместо двух,
+    """Календарь, статистика и цель за один проход: один запрос вместо двух,
     чтобы открытие месяца не ждало двух отдельных обращений к серверу."""
     first, last = month_range(year, month)
     async with get_db() as db:
         saved, prod, combos = await load_month(db, user_id, first, last)
+        rows = await db.fetch(
+            "SELECT target_money FROM goals WHERE user_id=? AND year=? AND month=?", user_id, year, month)
+    stats = build_stats(saved, prod, combos, first, last)
+    goal = build_goal(float(rows[0][0]), stats, first, last) if rows else None
     return {
         "year": year, "month": month,
         "days": build_days(saved, prod, combos, first, last),
-        "stats": build_stats(saved, prod, combos, first, last),
+        "stats": stats,
+        "goal": goal,
     }
+
+
+class GoalUpdate(BaseModel):
+    year: int
+    month: int
+    target_money: float = 0
+
+
+@app.post("/api/goal")
+async def set_goal(payload: GoalUpdate, user_id: int = Depends(get_user)):
+    month_range(payload.year, payload.month)  # валидация месяца/года
+    async with get_db() as db:
+        if payload.target_money <= 0:
+            await db.run("DELETE FROM goals WHERE user_id=? AND year=? AND month=?",
+                         user_id, payload.year, payload.month)
+        else:
+            if payload.target_money > 100_000_000:
+                raise HTTPException(400, "Слишком большая цель")
+            await db.run("INSERT INTO goals(user_id, year, month, target_money) VALUES(?,?,?,?) "
+                         "ON CONFLICT(user_id, year, month) DO UPDATE SET target_money=excluded.target_money",
+                         user_id, payload.year, payload.month, float(payload.target_money))
+        await db.commit()
+    return {"ok": True}
 
 
 @app.get("/api/calendar")
