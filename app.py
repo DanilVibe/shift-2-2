@@ -593,6 +593,54 @@ async def update_shift(payload: ShiftUpdate, user_id: int = Depends(get_user)):
     return {"ok": True}
 
 
+@app.get("/api/year")
+async def year_stats(year: int, user_id: int = Depends(get_user)):
+    """Статистика за весь год одним проходом: по одному запросу на каждую
+    таблицу вместо 12 отдельных обращений по месяцам."""
+    if not 1900 <= year <= 2200:
+        raise HTTPException(400, "Неверный год")
+    first, last = date(year, 1, 1), date(year, 12, 31)
+    a, b = first.isoformat(), last.isoformat()
+    async with get_db() as db:
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        saved_rows = await db.fetch(
+            "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
+        prod_rows = await db.fetch(
+            "SELECT shift_date, preset, plan_kg, pallets FROM production "
+            "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
+        combo_rows = await db.fetch(
+            "SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
+    anchor, cycle, rate = settings["anchor"], settings["cycle"], settings["rate"]
+
+    by_month_saved = {m: {} for m in range(1, 13)}
+    for sd, kind in saved_rows:
+        by_month_saved[int(sd[5:7])][sd] = kind
+    by_month_prod = {m: {} for m in range(1, 13)}
+    for sd, pr, plan, pj in prod_rows:
+        if pr not in presets_d:
+            continue
+        pal = json.loads(pj or "{}")
+        kg, pts = calc_prod(pr, plan, pal, presets_d)
+        by_month_prod[int(sd[5:7])][sd] = {"preset": pr, "name": presets_d[pr]["name"], "plan": plan,
+                                           "pallets": pal, "kg": kg, "points": pts}
+    by_month_combo = {m: {} for m in range(1, 13)}
+    for sd, pts in combo_rows:
+        by_month_combo[int(sd[5:7])][sd] = float(pts)
+
+    months = []
+    for m in range(1, 13):
+        mf, ml = month_range(year, m)
+        st = build_stats(by_month_saved[m], by_month_prod[m], by_month_combo[m], mf, ml, anchor, cycle, rate)
+        months.append({"month": m, "points": st["points"], "money": st["money"], "kg": st["kg"]})
+    totals = {
+        "points": round(sum(mo["points"] for mo in months), 2),
+        "money": round(sum(mo["money"] for mo in months)),
+        "kg": round(sum(mo["kg"] for mo in months)),
+    }
+    return {"year": year, "months": months, "totals": totals}
+
+
 @app.get("/api/stats")
 async def stats(year: int, month: int, user_id: int = Depends(get_user)):
     first, last = month_range(year, month)
