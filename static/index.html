@@ -122,6 +122,17 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .settings-wrap label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}
 .settings-wrap .field2{margin-bottom:14px}
 .settings-wrap .field2 input{width:100%;background:#101826;border:1px solid #223049;border-radius:12px;color:var(--text);font-size:16px;padding:12px}
+.year-btn{width:100%;background:var(--card);border:0;border-radius:14px;color:var(--muted);padding:12px;font-size:14px;margin-top:10px}
+.year-sum{text-align:center;margin:6px 0 16px}
+.year-sum .big{font-size:30px;font-weight:900;color:#fff;margin:4px 0}
+.year-sum .sub{color:var(--muted);font-size:13px}
+.year-chart{display:flex;align-items:flex-end;gap:5px;height:140px;margin:10px 0 4px;padding:0 2px}
+.year-bar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+.year-bar i{display:block;width:100%;border-radius:6px 6px 2px 2px;background:linear-gradient(180deg,var(--gold),#3fae7a);min-height:3px}
+.year-bar b{font-size:9px;color:var(--muted);font-weight:600;margin-top:5px}
+.year-nav{display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:6px}
+.year-nav button{background:var(--card);border:0;border-radius:10px;width:36px;height:36px;color:var(--text);font-size:18px}
+.year-nav span{font-size:17px;font-weight:700}
 </style>
 </head>
 <body>
@@ -136,10 +147,11 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="legend"><span>☀️ День</span><span>🌙 Ночь</span><span>😴 Отсыпной</span><span>🟢 Выходной</span><span>⭐ Доп. смена</span></div>
 <div class="money" id="money"></div>
 <div class="goal" id="goal"></div>
+<button class="year-btn" id="yearBtn">📊 Статистика за год</button>
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 12 · свои настройки</div>
+<div class="ver">версия 13 · статистика за год</div>
 <div class="toast" id="toast"></div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
@@ -173,6 +185,13 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
   <button class="gold wide" id="prodSave">Сохранить</button>
   <button id="prodDel">Удалить</button><button id="prodBack">Назад</button>
  </div>
+</div>
+<div class="sheet" id="sheetYear" style="display:none">
+ <div class="year-nav"><button id="yearPrev">‹</button><span id="yearTitle"></span><button id="yearNext">›</button></div>
+ <div class="year-sum"><div class="sub">💰 Заработано за год</div><div class="big" id="yearMoney">—</div>
+   <div class="sub" id="yearSub"></div></div>
+ <div class="year-chart" id="yearChart"></div>
+ <button class="wide" id="yearClose">Закрыть</button>
 </div>
 <div class="sheet" id="sheetSettings" style="display:none;flex-direction:column;max-height:92vh">
  <h3>⚙️ Настройки</h3>
@@ -347,7 +366,7 @@ function openModal(d){
   const [y,m,dd]=d.date.split('-').map(Number);
   $('pickedTitle').textContent=dd+' '+MONTHS_GEN[m-1];
   $('pickedSub').textContent='По циклу: '+LABELS[d.auto]+(d.base!==d.auto?' · сейчас: '+LABELS[d.base]:'')+(d.extra?' · '+LABELS[d.extra]:'');
-  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('modal').style.display='flex';
+  $('sheetDay').style.display='block';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetYear').style.display='none';$('modal').style.display='flex';
 }
 function closeModal(){$('modal').style.display='none'}
 const OVERRIDES=new Set(['day','night','recovery','off']);
@@ -376,7 +395,7 @@ function openProd(){
     else{pd.preset=p.preset;pd.plan=p.plan;pd.pallets={...p.pallets}}
   }
   $('prodTitle').textContent='⭐ '+$('pickedTitle').textContent;
-  $('sheetDay').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetProd').style.display='block';
+  $('sheetDay').style.display='none';$('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetYear').style.display='none';$('sheetProd').style.display='block';
   drawProd();
 }
 function calc(){
@@ -453,7 +472,7 @@ function renderGoal(g){
 }
 function openGoal(){
   $('inGoal').value=currentGoal?currentGoal.target_money:'';
-  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetSettings').style.display='none';
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetCombo').style.display='none';$('sheetSettings').style.display='none';$('sheetYear').style.display='none';
   $('sheetGoal').style.display='block'; $('modal').style.display='flex';
 }
 function applyGoal(target){
@@ -491,7 +510,7 @@ function renderMoney(s){
 function openCombo(){
   $('comboTitle').textContent='🤝 '+$('pickedTitle').textContent;
   $('inCombo').value=selected.combo!=null?selected.combo:'';
-  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetCombo').style.display='block';comboRes();
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';$('sheetYear').style.display='none';$('sheetCombo').style.display='block';comboRes();
 }
 function comboRes(){const v=parseFloat($('inCombo').value)||0;$('comboRes').innerHTML=`Деньги: <b>${rub(v*rate)}</b>`}
 function saveCombo(on){
@@ -525,7 +544,7 @@ function newId(){return 'n'+(idCounter++)}
 
 async function openSettings(){
   $('sheetDay').style.display='none';$('sheetProd').style.display='none';
-  $('sheetCombo').style.display='none';$('sheetGoal').style.display='none';
+  $('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetYear').style.display='none';
   $('sheetSettings').style.display='flex'; $('modal').style.display='flex';
   try{
     const data=await api('/api/settings');
@@ -641,6 +660,41 @@ async function saveSettings(){
 $('settingsBtn').onclick=openSettings;
 $('settingsSave').onclick=saveSettings;
 $('settingsCancel').onclick=()=>{$('modal').style.display='none'};
+
+
+// ---- Статистика за год -----------------------------------------------------
+let yearShown=null, yearCache={};
+const MONTHS_SHORT=['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+
+async function openYear(){
+  yearShown=year;
+  $('sheetDay').style.display='none';$('sheetProd').style.display='none';
+  $('sheetCombo').style.display='none';$('sheetGoal').style.display='none';$('sheetSettings').style.display='none';
+  $('sheetYear').style.display='block'; $('modal').style.display='flex';
+  await loadYear();
+}
+async function loadYear(){
+  $('yearTitle').textContent=yearShown;
+  const cached=yearCache[yearShown];
+  if(cached) renderYear(cached);
+  try{
+    const data=await api(`/api/year?year=${yearShown}`);
+    yearCache[yearShown]=data;
+    if(yearShown===data.year) renderYear(data);
+  }catch(e){ if(!cached) toast('Не удалось загрузить год: '+e.message); }
+}
+function renderYear(data){
+  $('yearMoney').textContent=rub(data.totals.money);
+  $('yearSub').textContent=fmt(data.totals.points)+' б. · '+fmt(data.totals.kg)+' кг за год';
+  const max=Math.max(1, ...data.months.map(m=>m.money));
+  $('yearChart').innerHTML=data.months.map(m=>`
+    <div class="year-bar"><i style="height:${Math.max(3,Math.round(m.money/max*100))}%" title="${rub(m.money)}"></i><b>${MONTHS_SHORT[m.month-1]}</b></div>
+  `).join('');
+}
+$('yearBtn').onclick=openYear;
+$('yearClose').onclick=()=>{$('modal').style.display='none'};
+$('yearPrev').onclick=()=>{yearShown--; loadYear();};
+$('yearNext').onclick=()=>{yearShown++; loadYear();};
 
 $('prev').onclick=()=>move(-1); $('next').onclick=()=>move(1);
 $('loginBtn').onclick=tryLoginCode;
