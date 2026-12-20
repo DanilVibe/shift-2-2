@@ -26,7 +26,8 @@ INIT_DATA_MAX_AGE = 7 * 24 * 3600  # initData старше 7 дней не пр�
 # DATABASE_URL (Postgres, например Neon) — данные хранятся навсегда.
 # Без него используется файл SQLite (на бесплатном Render он стирается при перезапуске!).
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-USE_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+USE_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))  # так задумано переменной окружения
+ACTIVE_PG = False  # так происходит на самом деле — проверяется при старте и может переключиться на лету
 DB_PATH = os.getenv("DB_PATH", "shifts.db")
 pool = None
 
@@ -73,26 +74,49 @@ class DB:
 
 @asynccontextmanager
 async def get_db():
-    if USE_PG:
-        async with pool.acquire() as c:
-            yield DB(c, True)
-    else:
-        async with aiosqlite.connect(DB_PATH) as c:
-            yield DB(c, False)
+    global ACTIVE_PG
+    if ACTIVE_PG:
+        try:
+            conn = await pool.acquire()
+        except Exception as e:
+            # Postgres не отвечает (например, у Neon кончилась бесплатная квота на месяц) —
+            # переходим на временное хранилище, чтобы бот продолжал работать, а не падал целиком.
+            log.error("DB: Postgres недоступен (%s) — временно перехожу на SQLite, "
+                      "данные будут жить только до перезапуска сервиса.", e)
+            ACTIVE_PG = False
+        else:
+            try:
+                yield DB(conn, True)
+            finally:
+                await pool.release(conn)
+            return
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
+    async with aiosqlite.connect(DB_PATH) as c:
+        yield DB(c, False)
 
 
 async def init_db():
-    global pool
+    global pool, ACTIVE_PG
     if USE_PG:
         import asyncpg
-        # statement_cache_size=0 — совместимость с пулером соединений Neon
-        pool = await asyncpg.create_pool(clean_dsn(DATABASE_URL), min_size=1, max_size=5,
-                                         statement_cache_size=0)
-        log.info("DB: Postgres (постоянное хранилище)")
-    else:
-        os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
-        log.warning("DB: SQLite %s — на бесплатном Render данные пропадут при перезапуске. "
-                    "Задайте DATABASE_URL.", os.path.abspath(DB_PATH))
+        try:
+            # statement_cache_size=0 — совместимость с пулером соединений Neon
+            pool = await asyncpg.create_pool(clean_dsn(DATABASE_URL), min_size=1, max_size=5,
+                                             statement_cache_size=0, timeout=10)
+            ACTIVE_PG = True
+            log.info("DB: Postgres (постоянное хранилище)")
+        except Exception as e:
+            log.error("DB: не удалось подключиться к Postgres при старте (%s) — "
+                      "запускаюсь на временной SQLite. Данные не будут сохраняться "
+                      "между перезапусками, пока Postgres недоступен.", e)
+            ACTIVE_PG = False
+    if not ACTIVE_PG:
+        os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
+        if USE_PG:
+            pass  # предупреждение уже выведено выше, вместе с причиной сбоя
+        else:
+            log.warning("DB: SQLite %s — на бесплатном Render данные пропадут при перезапуске. "
+                        "Задайте DATABASE_URL.", os.path.abspath(DB_PATH))
     async with get_db() as db:
         await db.run("""CREATE TABLE IF NOT EXISTS shifts (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
@@ -409,15 +433,18 @@ async def index():
 async def health():
     # Лёгкий пинг базы: держит Neon "прогретой" между запросами пользователя
     # (бесплатная база Neon засыпает после простоя, как и сам сервис Render).
+    # ACTIVE_PG — это то, что РЕАЛЬНО работает сейчас, а не то, что задано в переменных
+    # окружения: если Postgres недоступен (например, кончилась месячная квота у Neon),
+    # приложение само уходит на временную SQLite, и health должен показывать именно это.
     db_ok = True
-    if USE_PG:
-        try:
-            async with get_db() as db:
-                await db.fetch("SELECT 1")
-        except Exception as e:
-            log.warning("health db ping failed: %s", e)
-            db_ok = False
-    return {"ok": True, "db": "postgres" if USE_PG else "sqlite", "db_ok": db_ok}
+    try:
+        async with get_db() as db:
+            await db.fetch("SELECT 1")
+    except Exception as e:
+        log.warning("health db ping failed: %s", e)
+        db_ok = False
+    return {"ok": True, "db": "postgres" if ACTIVE_PG else "sqlite",
+            "db_configured": "postgres" if USE_PG else "sqlite", "db_ok": db_ok}
 
 
 @app.get("/api/presets")
