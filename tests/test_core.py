@@ -242,7 +242,7 @@ def test_legacy_production_history_gets_snapshot_and_survives_template_removal(m
             await conn.execute(
                 "INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) "
                 "VALUES(?,?,?,?,?)",
-                (777003, "2027-01-02", "daezh", 16000, '{"a": 1}'),
+                (777003, "2027-01-02", "daezh", 16000, '{"a": 2}'),
             )
             await conn.commit()
 
@@ -257,8 +257,8 @@ def test_legacy_production_history_gets_snapshot_and_survives_template_removal(m
                 db, 777003, date(2027, 1, 1), date(2027, 1, 31), {}
             )
         assert history["2027-01-02"]["name"] == "Даеж"
-        assert history["2027-01-02"]["kg"] == 300
-        assert history["2027-01-02"]["points"] == 0.08
+        assert history["2027-01-02"]["kg"] == 600
+        assert history["2027-01-02"]["points"] == 0.15
 
     asyncio.run(scenario())
 
