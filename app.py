@@ -158,6 +158,34 @@ async def init_db():
             plan_kg DOUBLE PRECISION NOT NULL, points_per_plan DOUBLE PRECISION NOT NULL,
             items TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(user_id, preset_key))""")
+        # Backfill snapshots for existing production rows before future template
+        # edits can change their historical calculations.
+        legacy_rows = await db.fetch(
+            "SELECT user_id, shift_date, preset FROM production WHERE preset_snapshot IS NULL")
+        for legacy_user_id, legacy_date, legacy_key in legacy_rows:
+            custom = await db.fetch(
+                "SELECT name, plan_kg, points_per_plan, items FROM custom_presets "
+                "WHERE user_id=? AND preset_key=?", legacy_user_id, legacy_key)
+            if custom:
+                name, plan, points, items_json = custom[0]
+                try:
+                    items = json.loads(items_json)
+                except (TypeError, ValueError):
+                    items = []
+                snapshot = {"name": name, "plan": plan, "points": points, "items": items}
+            elif legacy_key in PRESETS:
+                source = PRESETS[legacy_key]
+                snapshot = {
+                    "name": source["name"], "plan": source["plan"],
+                    "points": source.get("points", POINTS_PER_PLAN),
+                    "items": source["items"], "manual": bool(source.get("manual")),
+                }
+            else:
+                continue
+            await db.run(
+                "UPDATE production SET preset_snapshot=? "
+                "WHERE user_id=? AND shift_date=? AND preset_snapshot IS NULL",
+                json.dumps(snapshot), legacy_user_id, legacy_date)
         if not USE_PG:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
