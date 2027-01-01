@@ -10,7 +10,7 @@ from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, MenuButto
                            Message, ReplyKeyboardRemove, WebAppInfo)
 from collections import defaultdict, deque
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -821,6 +821,56 @@ class SettingsUpdate(BaseModel):
     anchor: str          # дата, с которой начинается первый шаг цикла, YYYY-MM-DD
     cycle: list          # например ["day","night","recovery","off"]
     rate: float          # рублей за один балл
+
+
+@app.get("/api/export")
+async def export_backup(user_id: int = Depends(get_user)):
+    """Download only the authenticated user's schedule, earnings and settings."""
+    async with get_db() as db:
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        shifts = await db.fetch(
+            "SELECT shift_date, kind FROM shifts WHERE user_id=? ORDER BY shift_date", user_id)
+        production = await db.fetch(
+            "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
+            "WHERE user_id=? ORDER BY shift_date", user_id)
+        combos = await db.fetch(
+            "SELECT shift_date, points FROM combo WHERE user_id=? ORDER BY shift_date", user_id)
+        goals = await db.fetch(
+            "SELECT year, month, target_money FROM goals WHERE user_id=? ORDER BY year, month", user_id)
+        custom = await db.fetch(
+            "SELECT preset_key, name, plan_kg, points_per_plan, items, sort_order "
+            "FROM custom_presets WHERE user_id=? ORDER BY sort_order, preset_key", user_id)
+
+    backup = {
+        "format": "shift-2-2-backup",
+        "version": 1,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "settings": {
+            "anchor": settings["anchor"].isoformat(),
+            "cycle": settings["cycle"],
+            "rate": settings["rate"],
+        },
+        "presets": [{"key": key, **value} for key, value in presets_d.items()],
+        "custom_presets": [
+            {"key": key, "name": name, "plan": plan, "points": points,
+             "items": json.loads(items_json or "[]"), "sort_order": sort_order}
+            for key, name, plan, points, items_json, sort_order in custom
+        ],
+        "shifts": [{"date": sd, "kind": kind} for sd, kind in shifts],
+        "production": [
+            {"date": sd, "preset": preset, "plan_kg": plan, "pallets": json.loads(pallets or "{}"),
+             "preset_snapshot": json.loads(snapshot) if snapshot else None}
+            for sd, preset, plan, pallets, snapshot in production
+        ],
+        "combo": [{"date": sd, "points": points} for sd, points in combos],
+        "goals": [{"year": year, "month": month, "target_money": target} for year, month, target in goals],
+    }
+    filename = f"shift-2-2-backup-{date.today().isoformat()}.json"
+    return JSONResponse(
+        content=backup,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/settings")
