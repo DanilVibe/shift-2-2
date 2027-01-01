@@ -21,6 +21,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # На Render RENDER_EXTERNAL_URL подставляется автоматически
 APP_URL = (os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 INIT_DATA_MAX_AGE = 7 * 24 * 3600  # initData старше 7 дней не принимаем
+INIT_DATA_FUTURE_TOLERANCE = 5 * 60
+SESSION_TTL = 90 * 24 * 3600  # одноразовый код создаёт сессию на 90 дней
 
 # ---- хранилище -------------------------------------------------------------
 # DATABASE_URL (Postgres, например Neon) — данные хранятся навсегда.
@@ -334,8 +336,11 @@ def validate_init_data(init_data: str) -> int:
     if not hmac.compare_digest(calculated, received_hash):
         raise HTTPException(401, "Неверная подпись Telegram (проверьте BOT_TOKEN)")
     try:
-        if time.time() - int(pairs.get("auth_date", "0")) > INIT_DATA_MAX_AGE:
+        auth_age = time.time() - int(pairs.get("auth_date", "0"))
+        if auth_age > INIT_DATA_MAX_AGE:
             raise HTTPException(401, "Сессия устарела, откройте приложение заново")
+        if auth_age < -INIT_DATA_FUTURE_TOLERANCE:
+            raise HTTPException(401, "Некорректное время авторизации Telegram")
         return int(json.loads(pairs["user"])["id"])
     except HTTPException:
         raise
@@ -347,11 +352,25 @@ async def get_user(authorization: str = Header(default="")) -> int:
     if authorization.startswith("tma "):
         return validate_init_data(authorization[4:])
     if authorization.startswith("session "):
-        token = authorization[8:]
-        async with get_db() as db:
-            rows = await db.fetch("SELECT user_id FROM sessions WHERE token=?", token)
-        if not rows:
+        token = authorization[8:].strip()
+        if not token:
             raise HTTPException(401, "Сессия недействительна, войдите по новому коду")
+        async with get_db() as db:
+            rows = await db.fetch("SELECT user_id, created_at FROM sessions WHERE token=?", token)
+            if rows:
+                try:
+                    created = datetime.fromisoformat(str(rows[0][1]))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    expired = (datetime.now(timezone.utc) - created).total_seconds() > SESSION_TTL
+                except (TypeError, ValueError):
+                    expired = True
+                if expired:
+                    await db.run("DELETE FROM sessions WHERE token=?", token)
+                    await db.commit()
+                    rows = []
+        if not rows:
+            raise HTTPException(401, "Сессия недействительна или истекла, войдите по новому коду")
         return int(rows[0][0])
     raise HTTPException(401, "Откройте приложение кнопкой в Telegram или войдите по коду")
 
@@ -522,15 +541,13 @@ async def create_session(payload: LoginRequest, request: Request):
     if not code:
         raise HTTPException(400, "Введите код")
     async with get_db() as db:
-        rows = await db.fetch("SELECT user_id, expires_at FROM login_codes WHERE code=?", code)
-        if not rows:
-            raise HTTPException(400, "Неверный код")
-        user_id, expires_at = rows[0]
-        if datetime.now(timezone.utc) > datetime.fromisoformat(str(expires_at)):
-            await db.run("DELETE FROM login_codes WHERE code=?", code)
-            await db.commit()
-            raise HTTPException(400, "Код устарел, запросите новый командой /login в боте")
-        await db.run("DELETE FROM login_codes WHERE code=?", code)  # код одноразовый
+        # Atomic consume prevents two simultaneous requests from reusing one code.
+        consumed = await db.fetch(
+            "DELETE FROM login_codes WHERE code=? AND expires_at>? RETURNING user_id",
+            code, datetime.now(timezone.utc).isoformat())
+        if not consumed:
+            raise HTTPException(400, "Неверный или просроченный код, запросите новый командой /login в боте")
+        user_id = consumed[0][0]
         token = secrets.token_urlsafe(32)
         await db.run("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)",
                      token, int(user_id), datetime.now(timezone.utc).isoformat())
