@@ -78,6 +78,18 @@ def test_postgres_acquire_failure_never_falls_back_to_sqlite(monkeypatch, tmp_pa
 
 
 
+def test_login_rate_limit_ignores_untrusted_forwarded_for_header():
+    from starlette.requests import Request
+
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/session",
+        "headers": [(b"x-forwarded-for", b"203.0.113.99")],
+        "client": ("198.51.100.10", 1234), "server": ("test", 80),
+        "scheme": "http", "query_string": b"",
+    })
+    assert shift.client_ip(request) == "198.51.100.10"
+
+
 def test_month_range_rejects_invalid_month():
     with pytest.raises(shift.HTTPException) as exc:
         shift.month_range(2027, 13)
