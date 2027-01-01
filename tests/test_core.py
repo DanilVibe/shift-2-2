@@ -389,3 +389,38 @@ def test_expired_session_is_rejected_and_deleted(monkeypatch, tmp_path):
 
     asyncio.run(scenario())
 
+def test_backup_export_contains_only_requested_users_data(monkeypatch, tmp_path):
+    import json
+    from datetime import datetime, timezone
+
+    db_path = tmp_path / "backup-export.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    async def scenario():
+        await shift.init_db()
+        async with shift.get_db() as db:
+            await db.run(
+                "INSERT INTO shifts(user_id, shift_date, kind) VALUES(?,?,?)",
+                777007, "2027-01-01", "night",
+            )
+            await db.run(
+                "INSERT INTO shifts(user_id, shift_date, kind) VALUES(?,?,?)",
+                777008, "2027-01-01", "day",
+            )
+            await db.run(
+                "INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)",
+                "private-session-token", 777007, datetime.now(timezone.utc).isoformat(),
+            )
+            await db.commit()
+        response = await shift.export_backup(user_id=777007)
+        backup = json.loads(response.body)
+        assert backup["format"] == "shift-2-2-backup"
+        assert backup["shifts"] == [{"date": "2027-01-01", "kind": "night"}]
+        assert "sessions" not in backup
+        assert "private-session-token" not in response.body.decode()
+
+    asyncio.run(scenario())
+
