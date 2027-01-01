@@ -75,3 +75,78 @@ def test_postgres_acquire_failure_never_falls_back_to_sqlite(monkeypatch, tmp_pa
 
     asyncio.run(scenario())
     assert not db_path.exists()
+
+
+
+def test_month_range_rejects_invalid_month():
+    with pytest.raises(shift.HTTPException) as exc:
+        shift.month_range(2027, 13)
+    assert exc.value.status_code == 400
+
+
+def test_stats_count_base_and_extra_shift_separately():
+    first = date(2027, 1, 1)
+    last = date(2027, 1, 4)
+    saved = {"2027-01-01": "extra_night"}
+    stats = shift.build_stats(saved, {}, {}, first, last, shift.ANCHOR, shift.CYCLE, 1792)
+    assert stats["night"] == 1
+    assert stats["extra_night"] == 1
+    assert stats["day"] == 1
+    assert stats["recovery"] == 1
+    assert stats["off"] == 1
+
+
+def test_telegram_init_data_signature_is_verified(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+
+    token = "test-bot-token"
+    monkeypatch.setattr(shift, "BOT_TOKEN", token)
+    values = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": 123456}, separators=(",", ":")),
+        "query_id": "test-query",
+    }
+    check = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    assert shift.validate_init_data(urlencode(values)) == 123456
+
+
+def test_telegram_init_data_rejects_tampered_signature(monkeypatch):
+    import json
+    import time
+    from urllib.parse import urlencode
+
+    monkeypatch.setattr(shift, "BOT_TOKEN", "test-bot-token")
+    values = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": 123456}),
+        "hash": "0" * 64,
+    }
+    with pytest.raises(shift.HTTPException) as exc:
+        shift.validate_init_data(urlencode(values))
+    assert exc.value.status_code == 401
+
+
+def test_health_reports_postgres_failure_as_unhealthy(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def unavailable_db():
+        raise RuntimeError("database unavailable")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(shift, "USE_PG", True)
+    monkeypatch.setattr(shift, "get_db", unavailable_db)
+
+    result = asyncio.run(shift.health())
+    assert result == {
+        "ok": False,
+        "db": "postgres",
+        "db_configured": "postgres",
+        "db_ok": False,
+    }
