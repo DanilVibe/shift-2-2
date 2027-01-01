@@ -784,6 +784,65 @@ class ProductsUpdate(BaseModel):
     products: list[ProductIn]
 
 
+class FullSettingsUpdate(SettingsUpdate):
+    products: list[ProductIn]
+
+
+@app.post("/api/settings/full")
+async def update_full_settings(payload: FullSettingsUpdate, user_id: int = Depends(get_user)):
+    try:
+        anchor = date.fromisoformat(payload.anchor)
+    except ValueError:
+        raise HTTPException(400, "Неверная дата начала цикла")
+    cycle = [c for c in payload.cycle if c in OVERRIDES]
+    if not 1 <= len(cycle) <= 14:
+        raise HTTPException(400, "Цикл должен быть от 1 до 14 шагов")
+    if not 1 <= payload.rate <= 1_000_000:
+        raise HTTPException(400, "Неверная ставка за балл")
+    if len(payload.products) > 30:
+        raise HTTPException(400, "Слишком много продуктов")
+    seen = set()
+    for p in payload.products:
+        key = p.key.strip().lower()
+        if not key or not p.name.strip():
+            raise HTTPException(400, "У каждого продукта должны быть ключ и название")
+        if key in seen:
+            raise HTTPException(400, f"Повторяющийся ключ продукта: {key}")
+        if key == "manual":
+            raise HTTPException(400, "Ключ 'manual' зарезервирован")
+        seen.add(key)
+        if not (0 < p.plan <= 1_000_000) or not (0 < p.points <= 100):
+            raise HTTPException(400, f"Неверный план или баллы у продукта «{p.name}»")
+        if not p.items:
+            raise HTTPException(400, f"У продукта «{p.name}» должен быть хотя бы один компонент")
+        if any(not i.name.strip() or not (0 < i.kg <= 100_000) for i in p.items):
+            raise HTTPException(400, f"Неверный компонент у продукта «{p.name}»")
+
+    async def save_all(db):
+        await db.run(
+            "INSERT INTO user_settings(user_id, anchor_date, cycle, rate_per_point) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET anchor_date=excluded.anchor_date, "
+            "cycle=excluded.cycle, rate_per_point=excluded.rate_per_point",
+            user_id, anchor.isoformat(), json.dumps(cycle), float(payload.rate))
+        await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
+        for idx, p in enumerate(payload.products):
+            items = [{"key": i.key, "name": i.name.strip(), "kg": float(i.kg)} for i in p.items]
+            await db.run(
+                "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
+                "VALUES(?,?,?,?,?,?,?)",
+                user_id, p.key.strip().lower(), p.name.strip(), float(p.plan),
+                float(p.points), json.dumps(items), idx)
+
+    async with get_db() as db:
+        if db.pg:
+            async with db.conn.transaction():
+                await save_all(db)
+        else:
+            await save_all(db)
+            await db.commit()
+    return {"ok": True}
+
+
 @app.post("/api/products")
 async def update_products(payload: ProductsUpdate, user_id: int = Depends(get_user)):
     if len(payload.products) > 30:
