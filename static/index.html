@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<title>SHIFT 2/2</title>
+<title>SHIFT — Календарь смен и заработка</title>
+<meta name="description" content="Личный календарь смен, учёт рабочих часов, производства и заработка.">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0e1420;--card:#18212f;--card2:#222d3f;--muted:#8e9bb0;--text:#f3f6fb;--accent:#5b9dff;--gold:#f0c35a}
@@ -133,6 +137,104 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 .year-nav{display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:6px}
 .year-nav button{background:var(--card);border:0;border-radius:10px;width:36px;height:36px;color:var(--text);font-size:18px}
 .year-nav span{font-size:17px;font-weight:700}
+
+/* Premium visual layer — presentation only; application logic is unchanged. */
+:root{
+ --bg:#0b1220;--card:rgba(22,32,49,.92);--card2:#202d42;--muted:#9aa9bd;
+ --text:#f4f7fc;--accent:#8ab8ff;--gold:#e8c477;
+}
+body{
+ max-width:760px;margin:0 auto;
+ background:radial-gradient(ellipse at 50% -18%,#20365b 0%,transparent 48%),
+            linear-gradient(180deg,#0a1020 0%,#101827 54%,#0b1220 100%);
+}
+header{gap:9px;margin:0 0 18px;padding:4px 0}
+h1{font-size:19px;font-weight:850;letter-spacing:1.1px}
+.month{font-size:17px;letter-spacing:.1px}
+.nav{
+ background:linear-gradient(145deg,#202e44,#151f30);
+ border:1px solid #34445d;box-shadow:0 7px 18px #0003,inset 0 1px #ffffff0d;
+ transition:transform .16s ease,border-color .16s ease;
+}
+.nav:active{transform:scale(.96)}
+.grid{gap:6px}
+.dow{font-size:11px;font-weight:700;letter-spacing:.35px;padding:6px 0}
+.day{
+ height:68px;border-radius:15px;
+ background:linear-gradient(155deg,#1d2a3e,#172235);
+ border:1px solid #ffffff0b;
+ box-shadow:inset 0 1px #ffffff09,0 5px 12px #0002;
+ transition:transform .14s ease,border-color .14s ease,filter .14s ease;
+}
+.day:active{transform:scale(.96);filter:brightness(1.12)}
+.day.s-day{background:linear-gradient(145deg,#554321,#352b20);border-color:#b38a4b55}
+.day.s-night{background:linear-gradient(145deg,#244b7b,#1a2e4d);border-color:#6ea9ef55}
+.day.s-recovery,.day.s-off{background:linear-gradient(145deg,#202b3b,#151d2b);border-color:#ffffff0b}
+.day.extra{border:1px solid var(--gold);box-shadow:0 0 0 1px #e8c47722,inset 0 1px #ffffff12}
+.day.today{outline:2px solid var(--accent);outline-offset:1px;box-shadow:0 0 18px #75aaff2b}
+.legend{gap:7px 9px;margin:14px 2px 16px}
+.legend span{
+ padding:5px 9px;border-radius:999px;background:#ffffff08;
+ border:1px solid #ffffff0c;font-size:11px;
+}
+.money{
+ border:1px solid #72d5a333;
+ background:radial-gradient(circle at 90% 0%,#2d956d55,transparent 42%),
+            linear-gradient(135deg,#102d2a,#124b3b 58%,#17664c);
+ box-shadow:0 18px 38px -22px #000c,inset 0 1px #ffffff22;
+}
+.money .sum{font-size:clamp(32px,8vw,42px);letter-spacing:-1.1px}
+.panel,.goal{
+ background:linear-gradient(145deg,rgba(25,37,56,.96),rgba(17,26,41,.96));
+ border:1px solid #ffffff0d;box-shadow:0 12px 30px #0002,inset 0 1px #ffffff08;
+}
+.stat{
+ background:linear-gradient(145deg,#111d2e,#0e1828);
+ border:1px solid #ffffff08;border-radius:13px;padding:12px 5px;
+}
+.stat b{font-size:clamp(18px,4.8vw,22px);letter-spacing:-.4px}
+.year-btn{
+ background:linear-gradient(145deg,#1d2b41,#142033);
+ border:1px solid #ffffff12;box-shadow:0 8px 18px #0002;
+ color:#dce8f8;font-weight:650;
+}
+.sheet{
+ background:linear-gradient(160deg,#1c293c,#111b2b 75%);
+ border:1px solid #ffffff12;border-bottom:0;
+ box-shadow:0 -18px 50px #0007;
+}
+.sheet button{
+ border:1px solid #ffffff0b;
+ background:linear-gradient(145deg,#26364d,#1b293d);
+ font-weight:600;transition:filter .14s ease,transform .14s ease;
+}
+.sheet button:active{transform:scale(.985)}
+.sheet button.gold{
+ background:linear-gradient(145deg,#6a5429,#463719);
+ border-color:#e8c47755;color:#ffedc2;
+}
+.sheet button.wide{min-height:48px}
+button:focus-visible,input:focus-visible,select:focus-visible{
+ outline:2px solid var(--accent);outline-offset:3px;
+}
+.field input,.login input,.settings-wrap .field2 input,.product-card input{
+ border-color:#34445d;background:#0d1727;
+}
+.toast{backdrop-filter:blur(16px);border:1px solid #ffffff18}
+#hello{
+ background:radial-gradient(circle at 50% 30%,#243b60,#0a1020 72%);
+}
+.ver{letter-spacing:.35px}
+@media(min-width:560px){
+ body{padding-left:22px;padding-right:22px}
+ .grid{gap:8px}
+ .day{height:76px}
+ .panel,.goal{border-radius:19px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{scroll-behavior:auto!important;transition:none!important}
+}
+
 </style>
 </head>
 <body>
@@ -151,7 +253,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
 <div class="panel"><h2 id="statsTitle">Статистика</h2><div class="stats" id="stats"></div></div>
 
 
-<div class="ver">версия 13 · статистика за год</div>
+<div class="ver">SHIFT · календарь смен и заработка</div>
 <div class="toast" id="toast"></div>
 <div id="modal"><div class="sheet" id="sheetDay">
  <h3 id="pickedTitle"></h3><p id="pickedSub"></p>
@@ -235,7 +337,7 @@ h1{font-size:20px;margin:0;flex:0 0 auto;letter-spacing:.3px}
  </div>
 </div>
 <div id="hello"><div class="orb"></div>
- <div class="hi">Здравствуйте,<b>Данил</b><small>не забывайте отдыхать</small></div>
+ <div class="hi">Ваш график,<b>SHIFT</b><small>работа и заработок — под контролем</small></div>
  <div class="tap">Нажмите, чтобы продолжить</div></div>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
