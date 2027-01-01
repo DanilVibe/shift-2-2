@@ -90,7 +90,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-GitHub Actions runs the same test suite on pushes and pull requests. The project remains under active development; passing tests do not replace production database backups or a deployment smoke test.
+GitHub Actions runs the test suite on pushes and pull requests, including a PostgreSQL 16 integration check against a disposable CI database for legacy-schema migrations. The project remains under active development; passing tests do not replace production database backups or a deployment smoke test.
 
 Bug reports and focused pull requests are welcome. Please do not include private production data in reports.
 
