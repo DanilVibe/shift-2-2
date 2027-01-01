@@ -392,9 +392,8 @@ RATE_LIMIT_MAX = 10
 
 
 def client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
+    # Do not trust a client-supplied X-Forwarded-For header without an
+    # explicit trusted-proxy boundary; it can be spoofed to evade rate limits.
     return request.client.host if request.client else "unknown"
 
 
@@ -406,10 +405,17 @@ def check_rate_limit(ip: str):
     if len(dq) >= RATE_LIMIT_MAX:
         raise HTTPException(429, "Слишком много попыток входа, подождите минуту и попробуйте снова")
     dq.append(now)
-    if len(_login_attempts) > 5000:  # защита от утечки памяти при большом потоке случайных IP
-        for k in list(_login_attempts)[:1000]:
-            if not _login_attempts[k]:
-                del _login_attempts[k]
+    if len(_login_attempts) > 5000:
+        # Prune stale entries for inactive IPs as well as the current client.
+        cutoff = now - RATE_LIMIT_WINDOW
+        for key in list(_login_attempts):
+            entries = _login_attempts[key]
+            while entries and entries[0] <= cutoff:
+                entries.popleft()
+            if not entries:
+                del _login_attempts[key]
+            if len(_login_attempts) <= 4000:
+                break
 
 
 def month_range(year: int, month: int):
