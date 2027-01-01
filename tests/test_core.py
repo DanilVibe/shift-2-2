@@ -319,7 +319,7 @@ def test_telegram_init_data_rejects_future_auth_date(monkeypatch):
         "auth_date": str(int(time.time()) + 3600),
         "user": json.dumps({"id": 123456}, separators=(",", ":")),
     }
-    check = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    check = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     with pytest.raises(shift.HTTPException) as exc:
