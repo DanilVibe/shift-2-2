@@ -188,7 +188,11 @@ async def init_db():
                 "UPDATE production SET preset_snapshot=? "
                 "WHERE user_id=? AND shift_date=? AND preset_snapshot IS NULL",
                 json.dumps(snapshot), legacy_user_id, legacy_date)
-        if not USE_PG:
+        if db.pg:
+            await db.run(
+                "ALTER TABLE combo ADD COLUMN IF NOT EXISTS points DOUBLE PRECISION NOT NULL DEFAULT 0"
+            )
+        else:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
             except Exception:
