@@ -306,3 +306,86 @@ def test_new_production_record_keeps_custom_preset_snapshot(monkeypatch, tmp_pat
 
     asyncio.run(scenario())
 
+def test_telegram_init_data_rejects_future_auth_date(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+
+    token = "test-bot-token"
+    monkeypatch.setattr(shift, "BOT_TOKEN", token)
+    values = {
+        "auth_date": str(int(time.time()) + 3600),
+        "user": json.dumps({"id": 123456}, separators=(",", ":")),
+    }
+    check = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    with pytest.raises(shift.HTTPException) as exc:
+        shift.validate_init_data(urlencode(values))
+    assert exc.value.status_code == 401
+
+
+def test_login_code_can_only_be_consumed_once(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from starlette.requests import Request
+
+    db_path = tmp_path / "single-use-login.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+    monkeypatch.setattr(shift, "_login_attempts", shift.defaultdict(shift.deque))
+
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/session",
+        "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80),
+        "scheme": "http", "query_string": b"",
+    })
+
+    async def scenario():
+        await shift.init_db()
+        async with shift.get_db() as db:
+            await db.run(
+                "INSERT INTO login_codes(code, user_id, expires_at) VALUES(?,?,?)",
+                "ABCDEFGH", 777005,
+                (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+            )
+            await db.commit()
+        session = await shift.create_session(shift.LoginRequest(code="ABCDEFGH"), request)
+        assert len(session["token"]) >= 40
+        with pytest.raises(shift.HTTPException) as exc:
+            await shift.create_session(shift.LoginRequest(code="ABCDEFGH"), request)
+        assert exc.value.status_code == 400
+
+    asyncio.run(scenario())
+
+
+def test_expired_session_is_rejected_and_deleted(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    db_path = tmp_path / "expired-session.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    async def scenario():
+        await shift.init_db()
+        old = (datetime.now(timezone.utc) - timedelta(days=shift.SESSION_TTL // 86400 + 1)).isoformat()
+        async with shift.get_db() as db:
+            await db.run(
+                "INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)",
+                "expired-token", 777006, old,
+            )
+            await db.commit()
+        with pytest.raises(shift.HTTPException) as exc:
+            await shift.get_user("session expired-token")
+        assert exc.value.status_code == 401
+        async with shift.get_db() as db:
+            rows = await db.fetch("SELECT token FROM sessions WHERE token=?", "expired-token")
+        assert rows == []
+
+    asyncio.run(scenario())
+
