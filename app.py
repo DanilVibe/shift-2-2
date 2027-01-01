@@ -132,8 +132,14 @@ async def init_db():
             PRIMARY KEY(user_id, shift_date))""")
         await db.run("""CREATE TABLE IF NOT EXISTS production (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
-            plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL,
+            plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL, preset_snapshot TEXT,
             PRIMARY KEY(user_id, shift_date))""")
+        if db.pg:
+            await db.run("ALTER TABLE production ADD COLUMN IF NOT EXISTS preset_snapshot TEXT")
+        else:
+            columns = await db.fetch("PRAGMA table_info(production)")
+            if not any(row[1] == "preset_snapshot" for row in columns):
+                await db.run("ALTER TABLE production ADD COLUMN preset_snapshot TEXT")
         await db.run("""CREATE TABLE IF NOT EXISTS combo (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, points DOUBLE PRECISION NOT NULL DEFAULT 0,
             PRIMARY KEY(user_id, shift_date))""")
@@ -245,15 +251,28 @@ async def get_presets(db: DB, user_id: int) -> dict:
 
 async def load_prod(db: DB, user_id: int, first: date, last: date, presets: dict) -> dict:
     rows = await db.fetch(
-        "SELECT shift_date, preset, plan_kg, pallets FROM production "
+        "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
         "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, first.isoformat(), last.isoformat())
     out = {}
-    for sd, pr, plan, pj in rows:
-        if pr not in presets:
-            continue
+    for sd, pr, plan, pj, snapshot_j in rows:
         pal = json.loads(pj or "{}")
-        kg, pts = calc_prod(pr, plan, pal, presets)
-        out[sd] = {"preset": pr, "name": presets[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
+        snapshot = None
+        if snapshot_j:
+            try:
+                snapshot = json.loads(snapshot_j)
+            except (TypeError, ValueError):
+                snapshot = None
+        if snapshot and isinstance(snapshot, dict) and isinstance(snapshot.get("items"), list):
+            kg, pts = calc_prod(pr, plan, pal, {pr: snapshot})
+            name = snapshot.get("name") or pr
+        elif pr in presets:
+            kg, pts = calc_prod(pr, plan, pal, presets)
+            name = presets[pr]["name"]
+        elif pr == "manual":
+            kg, pts, name = 0.0, round(float(pal.get("points", 0) or 0), 2), "Баллы вручную"
+        else:
+            continue
+        out[sd] = {"preset": pr, "name": name, "plan": plan, "pallets": pal, "kg": kg, "points": pts}
     return out
 
 
@@ -645,7 +664,7 @@ async def year_stats(year: int, user_id: int = Depends(get_user)):
         saved_rows = await db.fetch(
             "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
         prod_rows = await db.fetch(
-            "SELECT shift_date, preset, plan_kg, pallets FROM production "
+            "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
             "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
         combo_rows = await db.fetch(
             "SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
@@ -655,12 +674,25 @@ async def year_stats(year: int, user_id: int = Depends(get_user)):
     for sd, kind in saved_rows:
         by_month_saved[int(sd[5:7])][sd] = kind
     by_month_prod = {m: {} for m in range(1, 13)}
-    for sd, pr, plan, pj in prod_rows:
-        if pr not in presets_d:
-            continue
+    for sd, pr, plan, pj, snapshot_j in prod_rows:
         pal = json.loads(pj or "{}")
-        kg, pts = calc_prod(pr, plan, pal, presets_d)
-        by_month_prod[int(sd[5:7])][sd] = {"preset": pr, "name": presets_d[pr]["name"], "plan": plan,
+        snapshot = None
+        if snapshot_j:
+            try:
+                snapshot = json.loads(snapshot_j)
+            except (TypeError, ValueError):
+                snapshot = None
+        if snapshot and isinstance(snapshot, dict) and isinstance(snapshot.get("items"), list):
+            kg, pts = calc_prod(pr, plan, pal, {pr: snapshot})
+            name = snapshot.get("name") or pr
+        elif pr in presets_d:
+            kg, pts = calc_prod(pr, plan, pal, presets_d)
+            name = presets_d[pr]["name"]
+        elif pr == "manual":
+            kg, pts, name = 0.0, round(float(pal.get("points", 0) or 0), 2), "Баллы вручную"
+        else:
+            continue
+        by_month_prod[int(sd[5:7])][sd] = {"preset": pr, "name": name, "plan": plan,
                                            "pallets": pal, "kg": kg, "points": pts}
     by_month_combo = {m: {} for m in range(1, 13)}
     for sd, pts in combo_rows:
@@ -695,9 +727,9 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
         d = date.fromisoformat(payload.date)
     except ValueError:
         raise HTTPException(400, "Неверная дата")
-    upsert = ("INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?) "
-              "ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
-              "plan_kg=excluded.plan_kg, pallets=excluded.pallets")
+    upsert = ("INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets, preset_snapshot) "
+              "VALUES(?,?,?,?,?,?) ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
+              "plan_kg=excluded.plan_kg, pallets=excluded.pallets, preset_snapshot=excluded.preset_snapshot")
     async with get_db() as db:
         presets_d = await get_presets(db, user_id)
         if payload.preset == "none":
@@ -712,7 +744,10 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                     raise HTTPException(400, "Неверные баллы")
                 if not 0 <= v <= 100:
                     raise HTTPException(400, "Неверные баллы")
-                await db.run(upsert, user_id, d.isoformat(), payload.preset, 0.0, json.dumps({"points": v}))
+                snapshot = {"name": presets_d[payload.preset]["name"], "plan": 0, "points": 0,
+                            "manual": True, "items": []}
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, 0.0,
+                             json.dumps({"points": v}), json.dumps(snapshot))
             else:
                 if not (0 < payload.plan_kg <= 1_000_000):
                     raise HTTPException(400, "Неверный план")
@@ -725,7 +760,14 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                     if not 0 <= v <= 10000:
                         raise HTTPException(400, "Неверное число поддонов")
                     clean[i["key"]] = v
-                await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg), json.dumps(clean))
+                snapshot = {
+                    "name": presets_d[payload.preset]["name"],
+                    "plan": presets_d[payload.preset]["plan"],
+                    "points": presets_d[payload.preset].get("points", POINTS_PER_PLAN),
+                    "items": presets_d[payload.preset]["items"],
+                }
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg),
+                             json.dumps(clean), json.dumps(snapshot))
         await db.commit()
     return {"ok": True}
 
