@@ -749,8 +749,7 @@ async function saveSettings(){
     items:p.items.filter(i=>i.name.trim()&&i.kg>0).map(i=>({key:i.key,name:i.name.trim(),kg:i.kg}))
   }));
   try{
-    await api('/api/settings',{method:'POST',body:JSON.stringify({anchor,cycle:settingsState.cycle,rate})});
-    await api('/api/products',{method:'POST',body:JSON.stringify({products:cleanProducts})});
+    await api('/api/settings/full',{method:'POST',body:JSON.stringify({anchor,cycle:settingsState.cycle,rate,products:cleanProducts})});
     presets=null; monthCache={}; // старые кэши месяцев и продукции больше не годятся
     $('modal').style.display='none';
     await load();
