@@ -74,22 +74,28 @@ class DB:
 
 @asynccontextmanager
 async def get_db():
-    global ACTIVE_PG
-    if ACTIVE_PG:
+    # If PostgreSQL is configured, never silently switch to a separate SQLite
+    # database. That would make successful writes appear to vanish later.
+    if USE_PG:
+        if not ACTIVE_PG or pool is None:
+            raise RuntimeError(
+                "DATABASE_URL is configured, but PostgreSQL is not available; "
+                "refusing to use a separate SQLite database."
+            )
         try:
             conn = await pool.acquire()
         except Exception as e:
-            # Postgres не отвечает (например, у Neon кончилась бесплатная квота на месяц) —
-            # переходим на временное хранилище, чтобы бот продолжал работать, а не падал целиком.
-            log.error("DB: Postgres недоступен (%s) — временно перехожу на SQLite, "
-                      "данные будут жить только до перезапуска сервиса.", e)
-            ACTIVE_PG = False
-        else:
-            try:
-                yield DB(conn, True)
-            finally:
-                await pool.release(conn)
-            return
+            log.error("DB: PostgreSQL connection unavailable; refusing SQLite fallback: %s", e)
+            raise RuntimeError(
+                "PostgreSQL is temporarily unavailable; no data was written to a fallback database."
+            ) from e
+        try:
+            yield DB(conn, True)
+        finally:
+            await pool.release(conn)
+        return
+
+    # SQLite is used only when DATABASE_URL is intentionally not configured.
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as c:
         yield DB(c, False)
@@ -106,17 +112,20 @@ async def init_db():
             ACTIVE_PG = True
             log.info("DB: Postgres (постоянное хранилище)")
         except Exception as e:
-            log.error("DB: не удалось подключиться к Postgres при старте (%s) — "
-                      "запускаюсь на временной SQLite. Данные не будут сохраняться "
-                      "между перезапусками, пока Postgres недоступен.", e)
-            ACTIVE_PG = False
-    if not ACTIVE_PG:
+            log.critical(
+                "DB: PostgreSQL is configured but unavailable; refusing to start "
+                "with a separate SQLite database: %s", e
+            )
+            raise RuntimeError(
+                "DATABASE_URL is configured but PostgreSQL could not be reached. "
+                "Fix the database connection before starting the application."
+            ) from e
+    if not USE_PG:
         os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
-        if USE_PG:
-            pass  # предупреждение уже выведено выше, вместе с причиной сбоя
-        else:
-            log.warning("DB: SQLite %s — на бесплатном Render данные пропадут при перезапуске. "
-                        "Задайте DATABASE_URL.", os.path.abspath(DB_PATH))
+        log.warning(
+            "DB: SQLite %s — use a persistent disk or PostgreSQL for production data.",
+            os.path.abspath(DB_PATH)
+        )
     async with get_db() as db:
         await db.run("""CREATE TABLE IF NOT EXISTS shifts (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
