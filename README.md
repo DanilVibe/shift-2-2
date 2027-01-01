@@ -9,11 +9,12 @@ A Telegram-first shift calendar and earnings tracker built with FastAPI, aiogram
 - Generates a repeating work schedule from a configurable cycle (day, night, recovery, and day off).
 - Lets a user override individual dates and record extra day or night shifts.
 - Tracks production presets, pallet counts, kilograms, and points.
-- Saves a snapshot of the production preset with each production record, so later preset edits do not rewrite historical calculations.
+- Saves a snapshot of the production preset with each production record, so later preset edits do not rewrite historical calculations. Existing records are backfilled during the schema migration when their preset definition is still available.
 - Saves schedule and product settings together in one database transaction.
 - Calculates estimated earnings from points and a configurable rate.
 - Stores monthly earnings goals and shows progress.
 - Provides monthly and yearly summaries.
+- Exports a user-scoped JSON backup of schedule, production history, goals, and settings from the settings screen.
 - Supports Telegram Web App authentication and one-time login codes for opening the web app outside Telegram.
 - Uses PostgreSQL when `DATABASE_URL` is configured, with SQLite available for local development.
 
@@ -65,6 +66,8 @@ A Telegram bot requires a valid `BOT_TOKEN` and an HTTPS `APP_URL`. Local browse
 User records are stored in the database, not in the Git repository. The repository does not contain production user data.
 
 For production, configure PostgreSQL and take regular database backups. SQLite is suitable for local development or a deployment with a persistent disk. Do not assume an ephemeral container filesystem is durable.
+
+The settings screen includes a personal JSON backup download. It exports only the authenticated user's schedule, production history, goals, and settings; login codes and session tokens are excluded. Download copies regularly and store them somewhere private. This export is a recovery copy, not an automatic restore workflow.
 
 When `DATABASE_URL` is configured, the application now fails closed if PostgreSQL cannot be reached: it does not silently switch to a separate SQLite file. This protects against successful writes landing in a temporary database, but it means the app can become unavailable until the PostgreSQL connection is restored. Keep independent database backups; this behavior is not a backup strategy.
 
