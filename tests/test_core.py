@@ -471,3 +471,66 @@ def test_backup_export_contains_only_requested_users_data(monkeypatch, tmp_path)
 
     asyncio.run(scenario())
 
+
+
+def test_postgres_migrates_legacy_schema_when_database_is_available(monkeypatch):
+    import os
+    dsn = os.getenv("SHIFT_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("PostgreSQL integration service is not configured")
+
+    import asyncpg
+
+    async def scenario():
+        # This database is a disposable CI service, never a production database.
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute("DROP TABLE IF EXISTS production")
+            await conn.execute("DROP TABLE IF EXISTS combo")
+            await conn.execute(
+                "CREATE TABLE production (user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, "
+                "preset TEXT NOT NULL, plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL, "
+                "PRIMARY KEY(user_id, shift_date))"
+            )
+            await conn.execute(
+                "INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) "
+                "VALUES($1,$2,$3,$4,$5)",
+                777010, "2027-01-02", "daezh", 16000, '{"a": 2}',
+            )
+            await conn.execute(
+                "CREATE TABLE combo (user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, "
+                "PRIMARY KEY(user_id, shift_date))"
+            )
+        finally:
+            await conn.close()
+
+        monkeypatch.setattr(shift, "DATABASE_URL", dsn)
+        monkeypatch.setattr(shift, "USE_PG", True)
+        monkeypatch.setattr(shift, "ACTIVE_PG", False)
+        monkeypatch.setattr(shift, "pool", None)
+        await shift.init_db()
+        try:
+            async with shift.get_db() as db:
+                production = await db.fetch(
+                    "SELECT preset_snapshot FROM production WHERE user_id=? AND shift_date=?",
+                    777010, "2027-01-02",
+                )
+                combo_columns = await db.fetch(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name='combo' "
+                    "AND column_name='points'"
+                )
+                combo_default = await db.fetch(
+                    "SELECT column_default, is_nullable FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name='combo' "
+                    "AND column_name='points'"
+                )
+            assert production and production[0][0]
+            assert combo_columns == [("points",)]
+            assert combo_default == [("0", "NO")]
+        finally:
+            await shift.pool.close()
+            shift.pool = None
+            shift.ACTIVE_PG = False
+
+    asyncio.run(scenario())
