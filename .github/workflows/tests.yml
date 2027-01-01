@@ -37,8 +37,8 @@ jobs:
           from pathlib import Path
 
           html = Path("static/index.html").read_text(encoding="utf-8")
-          scripts = re.findall(r"<script\\b[^>]*>([\\s\\S]*?)</script\\s*>", html, flags=re.IGNORECASE)
-          inline = "\\n".join(script for script in scripts if script.strip())
+          scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script\s*>", html, flags=re.IGNORECASE)
+          inline = "\n".join(script for script in scripts if script.strip())
           Path("/tmp/shift-inline.js").write_text(inline, encoding="utf-8")
           PY
           node --check /tmp/shift-inline.js
