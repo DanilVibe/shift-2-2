@@ -64,7 +64,7 @@ User records are stored in the database, not in the Git repository. The reposito
 
 For production, configure PostgreSQL and take regular database backups. SQLite is suitable for local development or a deployment with a persistent disk. Do not assume an ephemeral container filesystem is durable.
 
-**Important current limitation:** the current application code can fall back to local SQLite when PostgreSQL is unavailable. That fallback is not a substitute for a database backup and can cause writes to land outside the primary database. Production behavior around database outages is being reviewed before this project is considered production-hardened.
+When `DATABASE_URL` is configured, the application now fails closed if PostgreSQL cannot be reached: it does not silently switch to a separate SQLite file. This protects against successful writes landing in a temporary database, but it means the app can become unavailable until the PostgreSQL connection is restored. Keep independent database backups; this behavior is not a backup strategy.
 
 Never paste database URLs, bot tokens, session tokens, or private user records into issues or public commits.
 
@@ -77,7 +77,14 @@ Never paste database URLs, bot tokens, session tokens, or private user records i
 
 ## Development
 
-The project is being prepared for stronger automated tests, safer database failure handling, and clearer contributor documentation. Until those checks are added and run, treat this repository as a work in progress.
+Install development dependencies and run the test suite:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+GitHub Actions runs the same test suite on pushes and pull requests. The project remains under active development; passing tests do not replace production database backups or a deployment smoke test.
 
 Bug reports and focused pull requests are welcome. Please do not include private production data in reports.
 
