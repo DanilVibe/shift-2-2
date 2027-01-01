@@ -10,7 +10,7 @@ from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, MenuButto
                            Message, ReplyKeyboardRemove, WebAppInfo)
 from collections import defaultdict, deque
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -21,6 +21,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # На Render RENDER_EXTERNAL_URL подставляется автоматически
 APP_URL = (os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 INIT_DATA_MAX_AGE = 7 * 24 * 3600  # initData старше 7 дней не принимаем
+INIT_DATA_FUTURE_TOLERANCE = 5 * 60
+SESSION_TTL = 90 * 24 * 3600  # одноразовый код создаёт сессию на 90 дней
 
 # ---- хранилище -------------------------------------------------------------
 # DATABASE_URL (Postgres, например Neon) — данные хранятся навсегда.
@@ -74,22 +76,28 @@ class DB:
 
 @asynccontextmanager
 async def get_db():
-    global ACTIVE_PG
-    if ACTIVE_PG:
+    # If PostgreSQL is configured, never silently switch to a separate SQLite
+    # database. That would make successful writes appear to vanish later.
+    if USE_PG:
+        if not ACTIVE_PG or pool is None:
+            raise RuntimeError(
+                "DATABASE_URL is configured, but PostgreSQL is not available; "
+                "refusing to use a separate SQLite database."
+            )
         try:
             conn = await pool.acquire()
         except Exception as e:
-            # Postgres не отвечает (например, у Neon кончилась бесплатная квота на месяц) —
-            # переходим на временное хранилище, чтобы бот продолжал работать, а не падал целиком.
-            log.error("DB: Postgres недоступен (%s) — временно перехожу на SQLite, "
-                      "данные будут жить только до перезапуска сервиса.", e)
-            ACTIVE_PG = False
-        else:
-            try:
-                yield DB(conn, True)
-            finally:
-                await pool.release(conn)
-            return
+            log.error("DB: PostgreSQL connection unavailable; refusing SQLite fallback: %s", e)
+            raise RuntimeError(
+                "PostgreSQL is temporarily unavailable; no data was written to a fallback database."
+            ) from e
+        try:
+            yield DB(conn, True)
+        finally:
+            await pool.release(conn)
+        return
+
+    # SQLite is used only when DATABASE_URL is intentionally not configured.
     os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as c:
         yield DB(c, False)
@@ -106,25 +114,34 @@ async def init_db():
             ACTIVE_PG = True
             log.info("DB: Postgres (постоянное хранилище)")
         except Exception as e:
-            log.error("DB: не удалось подключиться к Postgres при старте (%s) — "
-                      "запускаюсь на временной SQLite. Данные не будут сохраняться "
-                      "между перезапусками, пока Postgres недоступен.", e)
-            ACTIVE_PG = False
-    if not ACTIVE_PG:
+            log.critical(
+                "DB: PostgreSQL is configured but unavailable; refusing to start "
+                "with a separate SQLite database: %s", e
+            )
+            raise RuntimeError(
+                "DATABASE_URL is configured but PostgreSQL could not be reached. "
+                "Fix the database connection before starting the application."
+            ) from e
+    if not USE_PG:
         os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)) or ".", exist_ok=True)
-        if USE_PG:
-            pass  # предупреждение уже выведено выше, вместе с причиной сбоя
-        else:
-            log.warning("DB: SQLite %s — на бесплатном Render данные пропадут при перезапуске. "
-                        "Задайте DATABASE_URL.", os.path.abspath(DB_PATH))
+        log.warning(
+            "DB: SQLite %s — use a persistent disk or PostgreSQL for production data.",
+            os.path.abspath(DB_PATH)
+        )
     async with get_db() as db:
         await db.run("""CREATE TABLE IF NOT EXISTS shifts (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, kind TEXT NOT NULL,
             PRIMARY KEY(user_id, shift_date))""")
         await db.run("""CREATE TABLE IF NOT EXISTS production (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, preset TEXT NOT NULL,
-            plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL,
+            plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL, preset_snapshot TEXT,
             PRIMARY KEY(user_id, shift_date))""")
+        if db.pg:
+            await db.run("ALTER TABLE production ADD COLUMN IF NOT EXISTS preset_snapshot TEXT")
+        else:
+            columns = await db.fetch("PRAGMA table_info(production)")
+            if not any(row[1] == "preset_snapshot" for row in columns):
+                await db.run("ALTER TABLE production ADD COLUMN preset_snapshot TEXT")
         await db.run("""CREATE TABLE IF NOT EXISTS combo (
             user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, points DOUBLE PRECISION NOT NULL DEFAULT 0,
             PRIMARY KEY(user_id, shift_date))""")
@@ -143,7 +160,39 @@ async def init_db():
             plan_kg DOUBLE PRECISION NOT NULL, points_per_plan DOUBLE PRECISION NOT NULL,
             items TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(user_id, preset_key))""")
-        if not USE_PG:
+        # Backfill snapshots for existing production rows before future template
+        # edits can change their historical calculations.
+        legacy_rows = await db.fetch(
+            "SELECT user_id, shift_date, preset FROM production WHERE preset_snapshot IS NULL")
+        for legacy_user_id, legacy_date, legacy_key in legacy_rows:
+            custom = await db.fetch(
+                "SELECT name, plan_kg, points_per_plan, items FROM custom_presets "
+                "WHERE user_id=? AND preset_key=?", legacy_user_id, legacy_key)
+            if custom:
+                name, plan, points, items_json = custom[0]
+                try:
+                    items = json.loads(items_json)
+                except (TypeError, ValueError):
+                    items = []
+                snapshot = {"name": name, "plan": plan, "points": points, "items": items}
+            elif legacy_key in PRESETS:
+                source = PRESETS[legacy_key]
+                snapshot = {
+                    "name": source["name"], "plan": source["plan"],
+                    "points": source.get("points", POINTS_PER_PLAN),
+                    "items": source["items"], "manual": bool(source.get("manual")),
+                }
+            else:
+                continue
+            await db.run(
+                "UPDATE production SET preset_snapshot=? "
+                "WHERE user_id=? AND shift_date=? AND preset_snapshot IS NULL",
+                json.dumps(snapshot), legacy_user_id, legacy_date)
+        if db.pg:
+            await db.run(
+                "ALTER TABLE combo ADD COLUMN IF NOT EXISTS points DOUBLE PRECISION NOT NULL DEFAULT 0"
+            )
+        else:
             try:  # миграция старого файла SQLite
                 await db.run("ALTER TABLE combo ADD COLUMN points REAL NOT NULL DEFAULT 0")
             except Exception:
@@ -236,15 +285,28 @@ async def get_presets(db: DB, user_id: int) -> dict:
 
 async def load_prod(db: DB, user_id: int, first: date, last: date, presets: dict) -> dict:
     rows = await db.fetch(
-        "SELECT shift_date, preset, plan_kg, pallets FROM production "
+        "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
         "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, first.isoformat(), last.isoformat())
     out = {}
-    for sd, pr, plan, pj in rows:
-        if pr not in presets:
-            continue
+    for sd, pr, plan, pj, snapshot_j in rows:
         pal = json.loads(pj or "{}")
-        kg, pts = calc_prod(pr, plan, pal, presets)
-        out[sd] = {"preset": pr, "name": presets[pr]["name"], "plan": plan, "pallets": pal, "kg": kg, "points": pts}
+        snapshot = None
+        if snapshot_j:
+            try:
+                snapshot = json.loads(snapshot_j)
+            except (TypeError, ValueError):
+                snapshot = None
+        if snapshot and isinstance(snapshot, dict) and isinstance(snapshot.get("items"), list):
+            kg, pts = calc_prod(pr, plan, pal, {pr: snapshot})
+            name = snapshot.get("name") or pr
+        elif pr in presets:
+            kg, pts = calc_prod(pr, plan, pal, presets)
+            name = presets[pr]["name"]
+        elif pr == "manual":
+            kg, pts, name = 0.0, round(float(pal.get("points", 0) or 0), 2), "Баллы вручную"
+        else:
+            continue
+        out[sd] = {"preset": pr, "name": name, "plan": plan, "pallets": pal, "kg": kg, "points": pts}
     return out
 
 
@@ -278,8 +340,11 @@ def validate_init_data(init_data: str) -> int:
     if not hmac.compare_digest(calculated, received_hash):
         raise HTTPException(401, "Неверная подпись Telegram (проверьте BOT_TOKEN)")
     try:
-        if time.time() - int(pairs.get("auth_date", "0")) > INIT_DATA_MAX_AGE:
+        auth_age = time.time() - int(pairs.get("auth_date", "0"))
+        if auth_age > INIT_DATA_MAX_AGE:
             raise HTTPException(401, "Сессия устарела, откройте приложение заново")
+        if auth_age < -INIT_DATA_FUTURE_TOLERANCE:
+            raise HTTPException(401, "Некорректное время авторизации Telegram")
         return int(json.loads(pairs["user"])["id"])
     except HTTPException:
         raise
@@ -291,11 +356,25 @@ async def get_user(authorization: str = Header(default="")) -> int:
     if authorization.startswith("tma "):
         return validate_init_data(authorization[4:])
     if authorization.startswith("session "):
-        token = authorization[8:]
-        async with get_db() as db:
-            rows = await db.fetch("SELECT user_id FROM sessions WHERE token=?", token)
-        if not rows:
+        token = authorization[8:].strip()
+        if not token:
             raise HTTPException(401, "Сессия недействительна, войдите по новому коду")
+        async with get_db() as db:
+            rows = await db.fetch("SELECT user_id, created_at FROM sessions WHERE token=?", token)
+            if rows:
+                try:
+                    created = datetime.fromisoformat(str(rows[0][1]))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    expired = (datetime.now(timezone.utc) - created).total_seconds() > SESSION_TTL
+                except (TypeError, ValueError):
+                    expired = True
+                if expired:
+                    await db.run("DELETE FROM sessions WHERE token=?", token)
+                    await db.commit()
+                    rows = []
+        if not rows:
+            raise HTTPException(401, "Сессия недействительна или истекла, войдите по новому коду")
         return int(rows[0][0])
     raise HTTPException(401, "Откройте приложение кнопкой в Telegram или войдите по коду")
 
@@ -317,9 +396,8 @@ RATE_LIMIT_MAX = 10
 
 
 def client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
+    # Do not trust a client-supplied X-Forwarded-For header without an
+    # explicit trusted-proxy boundary; it can be spoofed to evade rate limits.
     return request.client.host if request.client else "unknown"
 
 
@@ -331,10 +409,17 @@ def check_rate_limit(ip: str):
     if len(dq) >= RATE_LIMIT_MAX:
         raise HTTPException(429, "Слишком много попыток входа, подождите минуту и попробуйте снова")
     dq.append(now)
-    if len(_login_attempts) > 5000:  # защита от утечки памяти при большом потоке случайных IP
-        for k in list(_login_attempts)[:1000]:
-            if not _login_attempts[k]:
-                del _login_attempts[k]
+    if len(_login_attempts) > 5000:
+        # Prune stale entries for inactive IPs as well as the current client.
+        cutoff = now - RATE_LIMIT_WINDOW
+        for key in list(_login_attempts):
+            entries = _login_attempts[key]
+            while entries and entries[0] <= cutoff:
+                entries.popleft()
+            if not entries:
+                del _login_attempts[key]
+            if len(_login_attempts) <= 4000:
+                break
 
 
 def month_range(year: int, month: int):
@@ -431,11 +516,8 @@ async def index():
 
 @app.get("/health")
 async def health():
-    # Лёгкий пинг базы: держит Neon "прогретой" между запросами пользователя
-    # (бесплатная база Neon засыпает после простоя, как и сам сервис Render).
-    # ACTIVE_PG — это то, что РЕАЛЬНО работает сейчас, а не то, что задано в переменных
-    # окружения: если Postgres недоступен (например, кончилась месячная квота у Neon),
-    # приложение само уходит на временную SQLite, и health должен показывать именно это.
+    # Report the configured database truthfully. A failed PostgreSQL check must
+    # never be presented as a healthy SQLite-backed application.
     db_ok = True
     try:
         async with get_db() as db:
@@ -443,8 +525,13 @@ async def health():
     except Exception as e:
         log.warning("health db ping failed: %s", e)
         db_ok = False
-    return {"ok": True, "db": "postgres" if ACTIVE_PG else "sqlite",
-            "db_configured": "postgres" if USE_PG else "sqlite", "db_ok": db_ok}
+    configured_db = "postgres" if USE_PG else "sqlite"
+    return {
+        "ok": db_ok,
+        "db": configured_db,
+        "db_configured": configured_db,
+        "db_ok": db_ok,
+    }
 
 
 @app.get("/api/presets")
@@ -464,15 +551,13 @@ async def create_session(payload: LoginRequest, request: Request):
     if not code:
         raise HTTPException(400, "Введите код")
     async with get_db() as db:
-        rows = await db.fetch("SELECT user_id, expires_at FROM login_codes WHERE code=?", code)
-        if not rows:
-            raise HTTPException(400, "Неверный код")
-        user_id, expires_at = rows[0]
-        if datetime.now(timezone.utc) > datetime.fromisoformat(str(expires_at)):
-            await db.run("DELETE FROM login_codes WHERE code=?", code)
-            await db.commit()
-            raise HTTPException(400, "Код устарел, запросите новый командой /login в боте")
-        await db.run("DELETE FROM login_codes WHERE code=?", code)  # код одноразовый
+        # Atomic consume prevents two simultaneous requests from reusing one code.
+        consumed = await db.fetch(
+            "DELETE FROM login_codes WHERE code=? AND expires_at>? RETURNING user_id",
+            code, datetime.now(timezone.utc).isoformat())
+        if not consumed:
+            raise HTTPException(400, "Неверный или просроченный код, запросите новый командой /login в боте")
+        user_id = consumed[0][0]
         token = secrets.token_urlsafe(32)
         await db.run("INSERT INTO sessions(token, user_id, created_at) VALUES(?,?,?)",
                      token, int(user_id), datetime.now(timezone.utc).isoformat())
@@ -634,7 +719,7 @@ async def year_stats(year: int, user_id: int = Depends(get_user)):
         saved_rows = await db.fetch(
             "SELECT shift_date, kind FROM shifts WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
         prod_rows = await db.fetch(
-            "SELECT shift_date, preset, plan_kg, pallets FROM production "
+            "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
             "WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
         combo_rows = await db.fetch(
             "SELECT shift_date, points FROM combo WHERE user_id=? AND shift_date BETWEEN ? AND ?", user_id, a, b)
@@ -644,12 +729,25 @@ async def year_stats(year: int, user_id: int = Depends(get_user)):
     for sd, kind in saved_rows:
         by_month_saved[int(sd[5:7])][sd] = kind
     by_month_prod = {m: {} for m in range(1, 13)}
-    for sd, pr, plan, pj in prod_rows:
-        if pr not in presets_d:
-            continue
+    for sd, pr, plan, pj, snapshot_j in prod_rows:
         pal = json.loads(pj or "{}")
-        kg, pts = calc_prod(pr, plan, pal, presets_d)
-        by_month_prod[int(sd[5:7])][sd] = {"preset": pr, "name": presets_d[pr]["name"], "plan": plan,
+        snapshot = None
+        if snapshot_j:
+            try:
+                snapshot = json.loads(snapshot_j)
+            except (TypeError, ValueError):
+                snapshot = None
+        if snapshot and isinstance(snapshot, dict) and isinstance(snapshot.get("items"), list):
+            kg, pts = calc_prod(pr, plan, pal, {pr: snapshot})
+            name = snapshot.get("name") or pr
+        elif pr in presets_d:
+            kg, pts = calc_prod(pr, plan, pal, presets_d)
+            name = presets_d[pr]["name"]
+        elif pr == "manual":
+            kg, pts, name = 0.0, round(float(pal.get("points", 0) or 0), 2), "Баллы вручную"
+        else:
+            continue
+        by_month_prod[int(sd[5:7])][sd] = {"preset": pr, "name": name, "plan": plan,
                                            "pallets": pal, "kg": kg, "points": pts}
     by_month_combo = {m: {} for m in range(1, 13)}
     for sd, pts in combo_rows:
@@ -684,9 +782,9 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
         d = date.fromisoformat(payload.date)
     except ValueError:
         raise HTTPException(400, "Неверная дата")
-    upsert = ("INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) VALUES(?,?,?,?,?) "
-              "ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
-              "plan_kg=excluded.plan_kg, pallets=excluded.pallets")
+    upsert = ("INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets, preset_snapshot) "
+              "VALUES(?,?,?,?,?,?) ON CONFLICT(user_id, shift_date) DO UPDATE SET preset=excluded.preset, "
+              "plan_kg=excluded.plan_kg, pallets=excluded.pallets, preset_snapshot=excluded.preset_snapshot")
     async with get_db() as db:
         presets_d = await get_presets(db, user_id)
         if payload.preset == "none":
@@ -701,7 +799,10 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                     raise HTTPException(400, "Неверные баллы")
                 if not 0 <= v <= 100:
                     raise HTTPException(400, "Неверные баллы")
-                await db.run(upsert, user_id, d.isoformat(), payload.preset, 0.0, json.dumps({"points": v}))
+                snapshot = {"name": presets_d[payload.preset]["name"], "plan": 0, "points": 0,
+                            "manual": True, "items": []}
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, 0.0,
+                             json.dumps({"points": v}), json.dumps(snapshot))
             else:
                 if not (0 < payload.plan_kg <= 1_000_000):
                     raise HTTPException(400, "Неверный план")
@@ -714,7 +815,14 @@ async def update_production(payload: ProdUpdate, user_id: int = Depends(get_user
                     if not 0 <= v <= 10000:
                         raise HTTPException(400, "Неверное число поддонов")
                     clean[i["key"]] = v
-                await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg), json.dumps(clean))
+                snapshot = {
+                    "name": presets_d[payload.preset]["name"],
+                    "plan": presets_d[payload.preset]["plan"],
+                    "points": presets_d[payload.preset].get("points", POINTS_PER_PLAN),
+                    "items": presets_d[payload.preset]["items"],
+                }
+                await db.run(upsert, user_id, d.isoformat(), payload.preset, float(payload.plan_kg),
+                             json.dumps(clean), json.dumps(snapshot))
         await db.commit()
     return {"ok": True}
 
@@ -723,6 +831,56 @@ class SettingsUpdate(BaseModel):
     anchor: str          # дата, с которой начинается первый шаг цикла, YYYY-MM-DD
     cycle: list          # например ["day","night","recovery","off"]
     rate: float          # рублей за один балл
+
+
+@app.get("/api/export")
+async def export_backup(user_id: int = Depends(get_user)):
+    """Download only the authenticated user's schedule, earnings and settings."""
+    async with get_db() as db:
+        settings = await get_settings(db, user_id)
+        presets_d = await get_presets(db, user_id)
+        shifts = await db.fetch(
+            "SELECT shift_date, kind FROM shifts WHERE user_id=? ORDER BY shift_date", user_id)
+        production = await db.fetch(
+            "SELECT shift_date, preset, plan_kg, pallets, preset_snapshot FROM production "
+            "WHERE user_id=? ORDER BY shift_date", user_id)
+        combos = await db.fetch(
+            "SELECT shift_date, points FROM combo WHERE user_id=? ORDER BY shift_date", user_id)
+        goals = await db.fetch(
+            "SELECT year, month, target_money FROM goals WHERE user_id=? ORDER BY year, month", user_id)
+        custom = await db.fetch(
+            "SELECT preset_key, name, plan_kg, points_per_plan, items, sort_order "
+            "FROM custom_presets WHERE user_id=? ORDER BY sort_order, preset_key", user_id)
+
+    backup = {
+        "format": "shift-2-2-backup",
+        "version": 1,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "settings": {
+            "anchor": settings["anchor"].isoformat(),
+            "cycle": settings["cycle"],
+            "rate": settings["rate"],
+        },
+        "presets": [{"key": key, **value} for key, value in presets_d.items()],
+        "custom_presets": [
+            {"key": key, "name": name, "plan": plan, "points": points,
+             "items": json.loads(items_json or "[]"), "sort_order": sort_order}
+            for key, name, plan, points, items_json, sort_order in custom
+        ],
+        "shifts": [{"date": sd, "kind": kind} for sd, kind in shifts],
+        "production": [
+            {"date": sd, "preset": preset, "plan_kg": plan, "pallets": json.loads(pallets or "{}"),
+             "preset_snapshot": json.loads(snapshot) if snapshot else None}
+            for sd, preset, plan, pallets, snapshot in production
+        ],
+        "combo": [{"date": sd, "points": points} for sd, points in combos],
+        "goals": [{"year": year, "month": month, "target_money": target} for year, month, target in goals],
+    }
+    filename = f"shift-2-2-backup-{date.today().isoformat()}.json"
+    return JSONResponse(
+        content=backup,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/settings")
@@ -773,6 +931,65 @@ class ProductsUpdate(BaseModel):
     products: list[ProductIn]
 
 
+class FullSettingsUpdate(SettingsUpdate):
+    products: list[ProductIn]
+
+
+@app.post("/api/settings/full")
+async def update_full_settings(payload: FullSettingsUpdate, user_id: int = Depends(get_user)):
+    try:
+        anchor = date.fromisoformat(payload.anchor)
+    except ValueError:
+        raise HTTPException(400, "Неверная дата начала цикла")
+    cycle = [c for c in payload.cycle if c in OVERRIDES]
+    if not 1 <= len(cycle) <= 14:
+        raise HTTPException(400, "Цикл должен быть от 1 до 14 шагов")
+    if not 1 <= payload.rate <= 1_000_000:
+        raise HTTPException(400, "Неверная ставка за балл")
+    if len(payload.products) > 30:
+        raise HTTPException(400, "Слишком много продуктов")
+    seen = set()
+    for p in payload.products:
+        key = p.key.strip().lower()
+        if not key or not p.name.strip():
+            raise HTTPException(400, "У каждого продукта должны быть ключ и название")
+        if key in seen:
+            raise HTTPException(400, f"Повторяющийся ключ продукта: {key}")
+        if key == "manual":
+            raise HTTPException(400, "Ключ 'manual' зарезервирован")
+        seen.add(key)
+        if not (0 < p.plan <= 1_000_000) or not (0 < p.points <= 100):
+            raise HTTPException(400, f"Неверный план или баллы у продукта «{p.name}»")
+        if not p.items:
+            raise HTTPException(400, f"У продукта «{p.name}» должен быть хотя бы один компонент")
+        if any(not i.name.strip() or not (0 < i.kg <= 100_000) for i in p.items):
+            raise HTTPException(400, f"Неверный компонент у продукта «{p.name}»")
+
+    async def save_all(db):
+        await db.run(
+            "INSERT INTO user_settings(user_id, anchor_date, cycle, rate_per_point) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET anchor_date=excluded.anchor_date, "
+            "cycle=excluded.cycle, rate_per_point=excluded.rate_per_point",
+            user_id, anchor.isoformat(), json.dumps(cycle), float(payload.rate))
+        await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
+        for idx, p in enumerate(payload.products):
+            items = [{"key": i.key, "name": i.name.strip(), "kg": float(i.kg)} for i in p.items]
+            await db.run(
+                "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
+                "VALUES(?,?,?,?,?,?,?)",
+                user_id, p.key.strip().lower(), p.name.strip(), float(p.plan),
+                float(p.points), json.dumps(items), idx)
+
+    async with get_db() as db:
+        if db.pg:
+            async with db.conn.transaction():
+                await save_all(db)
+        else:
+            await save_all(db)
+            await db.commit()
+    return {"ok": True}
+
+
 @app.post("/api/products")
 async def update_products(payload: ProductsUpdate, user_id: int = Depends(get_user)):
     if len(payload.products) > 30:
@@ -797,17 +1014,23 @@ async def update_products(payload: ProductsUpdate, user_id: int = Depends(get_us
             if not (0 < i.kg <= 100_000):
                 raise HTTPException(400, f"Неверный вес поддона у «{i.name}»")
     async with get_db() as db:
-        # заменяем весь набор продуктов пользователя разом, чтобы не было
-        # рассинхронизации между тем, что видно на экране, и тем, что в базе
-        await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
-        for idx, p in enumerate(payload.products):
-            key = p.key.strip().lower()
-            items = [{"key": i.key, "name": i.name, "kg": i.kg} for i in p.items]
-            await db.run(
-                "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
-                "VALUES(?,?,?,?,?,?,?)",
-                user_id, key, p.name.strip(), float(p.plan), float(p.points), json.dumps(items), idx)
-        await db.commit()
+        # Keep replacement atomic: a failed insert must not leave the user
+        # with a partially deleted product list.
+        async def replace_products():
+            await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
+            for idx, p in enumerate(payload.products):
+                key = p.key.strip().lower()
+                items = [{"key": i.key, "name": i.name, "kg": i.kg} for i in p.items]
+                await db.run(
+                    "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    user_id, key, p.name.strip(), float(p.plan), float(p.points), json.dumps(items), idx)
+        if db.pg:
+            async with db.conn.transaction():
+                await replace_products()
+        else:
+            await replace_products()
+            await db.commit()
     return {"ok": True}
 
 
