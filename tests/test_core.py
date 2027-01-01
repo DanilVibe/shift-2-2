@@ -150,3 +150,35 @@ def test_health_reports_postgres_failure_as_unhealthy(monkeypatch):
         "db_configured": "postgres",
         "db_ok": False,
     }
+
+
+
+def test_sqlite_schema_initializes_and_persists_test_record(monkeypatch, tmp_path):
+    db_path = tmp_path / "isolated-test.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    async def scenario():
+        await shift.init_db()
+        async with shift.get_db() as db:
+            await db.run(
+                "INSERT INTO shifts(user_id, shift_date, kind) VALUES(?,?,?)",
+                777001, "2027-01-01", "day",
+            )
+            await db.commit()
+        async with shift.get_db() as db:
+            rows = await db.fetch(
+                "SELECT shift_date, kind FROM shifts WHERE user_id=?", 777001
+            )
+        assert rows == [("2027-01-01", "day")]
+
+    asyncio.run(scenario())
+    assert db_path.exists()
+
+
+def test_postgres_placeholder_conversion():
+    assert shift.to_pg("SELECT * FROM shifts WHERE user_id=? AND shift_date=?") == (
+        "SELECT * FROM shifts WHERE user_id=$1 AND shift_date=$2"
+    )
