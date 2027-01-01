@@ -808,17 +808,23 @@ async def update_products(payload: ProductsUpdate, user_id: int = Depends(get_us
             if not (0 < i.kg <= 100_000):
                 raise HTTPException(400, f"Неверный вес поддона у «{i.name}»")
     async with get_db() as db:
-        # заменяем весь набор продуктов пользователя разом, чтобы не было
-        # рассинхронизации между тем, что видно на экране, и тем, что в базе
-        await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
-        for idx, p in enumerate(payload.products):
-            key = p.key.strip().lower()
-            items = [{"key": i.key, "name": i.name, "kg": i.kg} for i in p.items]
-            await db.run(
-                "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
-                "VALUES(?,?,?,?,?,?,?)",
-                user_id, key, p.name.strip(), float(p.plan), float(p.points), json.dumps(items), idx)
-        await db.commit()
+        # Keep replacement atomic: a failed insert must not leave the user
+        # with a partially deleted product list.
+        async def replace_products():
+            await db.run("DELETE FROM custom_presets WHERE user_id=?", user_id)
+            for idx, p in enumerate(payload.products):
+                key = p.key.strip().lower()
+                items = [{"key": i.key, "name": i.name, "kg": i.kg} for i in p.items]
+                await db.run(
+                    "INSERT INTO custom_presets(user_id, preset_key, name, plan_kg, points_per_plan, items, sort_order) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    user_id, key, p.name.strip(), float(p.plan), float(p.points), json.dumps(items), idx)
+        if db.pg:
+            async with db.conn.transaction():
+                await replace_products()
+        else:
+            await replace_products()
+            await db.commit()
     return {"ok": True}
 
 
