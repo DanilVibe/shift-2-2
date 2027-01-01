@@ -81,6 +81,12 @@ Never paste database URLs, bot tokens, session tokens, or private user records i
 - Login attempts are rate-limited per client IP in process memory. The in-memory limit resets when the process restarts.
 - Use HTTPS in production and keep all credentials in the hosting provider's secret environment variables.
 
+## Public testing
+
+The project is preparing for an external beta. **There is currently no public demo URL or hosted test environment documented here.** Do not enter real personal or payroll information into an unverified deployment. To test locally, follow the setup steps above and use synthetic data.
+
+See [TESTING.md](TESTING.md) for a focused test checklist, privacy rules, and the information to include in feedback.
+
 ## Development
 
 Install development dependencies and run the test suite:
