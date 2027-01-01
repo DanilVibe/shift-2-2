@@ -440,11 +440,8 @@ async def index():
 
 @app.get("/health")
 async def health():
-    # Лёгкий пинг базы: держит Neon "прогретой" между запросами пользователя
-    # (бесплатная база Neon засыпает после простоя, как и сам сервис Render).
-    # ACTIVE_PG — это то, что РЕАЛЬНО работает сейчас, а не то, что задано в переменных
-    # окружения: если Postgres недоступен (например, кончилась месячная квота у Neon),
-    # приложение само уходит на временную SQLite, и health должен показывать именно это.
+    # Report the configured database truthfully. A failed PostgreSQL check must
+    # never be presented as a healthy SQLite-backed application.
     db_ok = True
     try:
         async with get_db() as db:
@@ -452,8 +449,13 @@ async def health():
     except Exception as e:
         log.warning("health db ping failed: %s", e)
         db_ok = False
-    return {"ok": True, "db": "postgres" if ACTIVE_PG else "sqlite",
-            "db_configured": "postgres" if USE_PG else "sqlite", "db_ok": db_ok}
+    configured_db = "postgres" if USE_PG else "sqlite"
+    return {
+        "ok": db_ok,
+        "db": configured_db,
+        "db_configured": configured_db,
+        "db_ok": db_ok,
+    }
 
 
 @app.get("/api/presets")
