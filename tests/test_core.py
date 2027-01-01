@@ -223,3 +223,86 @@ def test_full_settings_save_updates_settings_and_products_together(monkeypatch, 
 
     asyncio.run(scenario())
 
+def test_legacy_production_history_gets_snapshot_and_survives_template_removal(monkeypatch, tmp_path):
+    import aiosqlite
+
+    db_path = tmp_path / "legacy-production.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    async def scenario():
+        async with aiosqlite.connect(db_path) as conn:
+            await conn.execute(
+                "CREATE TABLE production (user_id BIGINT NOT NULL, shift_date TEXT NOT NULL, "
+                "preset TEXT NOT NULL, plan_kg DOUBLE PRECISION NOT NULL, pallets TEXT NOT NULL, "
+                "PRIMARY KEY(user_id, shift_date))"
+            )
+            await conn.execute(
+                "INSERT INTO production(user_id, shift_date, preset, plan_kg, pallets) "
+                "VALUES(?,?,?,?,?)",
+                (777003, "2027-01-02", "daezh", 16000, '{"a": 1}'),
+            )
+            await conn.commit()
+
+        await shift.init_db()
+        async with shift.get_db() as db:
+            rows = await db.fetch(
+                "SELECT preset_snapshot FROM production WHERE user_id=? AND shift_date=?",
+                777003, "2027-01-02",
+            )
+            assert rows and rows[0][0]
+            history = await shift.load_prod(
+                db, 777003, date(2027, 1, 1), date(2027, 1, 31), {}
+            )
+        assert history["2027-01-02"]["name"] == "Даеж"
+        assert history["2027-01-02"]["kg"] == 300
+        assert history["2027-01-02"]["points"] == 0.08
+
+    asyncio.run(scenario())
+
+
+def test_new_production_record_keeps_custom_preset_snapshot(monkeypatch, tmp_path):
+    db_path = tmp_path / "custom-snapshot.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    async def scenario():
+        await shift.init_db()
+        settings = shift.FullSettingsUpdate(
+            anchor="2027-01-01",
+            cycle=["day", "night", "recovery", "off"],
+            rate=1792,
+            products=[
+                shift.ProductIn(
+                    key="myproduct", name="Старое название", plan=1000, points=4,
+                    items=[shift.ProductItem(key="a", name="Старый компонент", kg=100)],
+                )
+            ],
+        )
+        await shift.update_full_settings(settings, user_id=777004)
+        await shift.update_production(
+            shift.ProdUpdate(date="2027-01-03", preset="myproduct", plan_kg=1000, pallets={"a": 5}),
+            user_id=777004,
+        )
+        changed = shift.FullSettingsUpdate(
+            anchor="2027-01-01",
+            cycle=["day", "night", "recovery", "off"],
+            rate=1792,
+            products=[],
+        )
+        await shift.update_full_settings(changed, user_id=777004)
+        async with shift.get_db() as db:
+            history = await shift.load_prod(
+                db, 777004, date(2027, 1, 1), date(2027, 1, 31), {}
+            )
+        record = history["2027-01-03"]
+        assert record["name"] == "Старое название"
+        assert record["kg"] == 500
+        assert record["points"] == 2
+
+    asyncio.run(scenario())
+
