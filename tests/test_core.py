@@ -182,3 +182,44 @@ def test_postgres_placeholder_conversion():
     assert shift.to_pg("SELECT * FROM shifts WHERE user_id=? AND shift_date=?") == (
         "SELECT * FROM shifts WHERE user_id=$1 AND shift_date=$2"
     )
+
+def test_full_settings_save_updates_settings_and_products_together(monkeypatch, tmp_path):
+    db_path = tmp_path / "full-settings.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+
+    payload = shift.FullSettingsUpdate(
+        anchor="2027-01-01",
+        cycle=["day", "night", "recovery", "off"],
+        rate=1800,
+        products=[
+            shift.ProductIn(
+                key="custom",
+                name="Тестовый продукт",
+                plan=12000,
+                points=3.5,
+                items=[shift.ProductItem(key="a", name="Компонент", kg=200)],
+            )
+        ],
+    )
+
+    async def scenario():
+        await shift.init_db()
+        result = await shift.update_full_settings(payload, user_id=777002)
+        assert result == {"ok": True}
+        async with shift.get_db() as db:
+            settings = await db.fetch(
+                "SELECT anchor_date, cycle, rate_per_point FROM user_settings WHERE user_id=?",
+                777002,
+            )
+            products = await db.fetch(
+                "SELECT preset_key, name, plan_kg FROM custom_presets WHERE user_id=?",
+                777002,
+            )
+        assert settings == [("2027-01-01", '["day", "night", "recovery", "off"]', 1800.0)]
+        assert products == [("custom", "Тестовый продукт", 12000.0)]
+
+    asyncio.run(scenario())
+
