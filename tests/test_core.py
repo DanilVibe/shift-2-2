@@ -110,7 +110,7 @@ def test_telegram_init_data_signature_is_verified(monkeypatch):
         "user": json.dumps({"id": 123456}, separators=(",", ":")),
         "query_id": "test-query",
     }
-    check = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+    check = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     assert shift.validate_init_data(urlencode(values)) == 123456
