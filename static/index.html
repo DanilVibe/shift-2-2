@@ -312,6 +312,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{
   <h4>Продукция</h4>
   <div id="productsList"></div>
   <button class="addProduct" id="addProductBtn">+ Добавить продукт</button>
+  <button class="wide" id="backupBtn" style="margin-top:12px">↓ Скачать резервную копию данных</button>
  </div>
  <div class="row" style="margin-top:14px">
   <button class="gold wide" id="settingsSave">Сохранить</button>
@@ -759,6 +760,37 @@ async function saveSettings(){
     toast('Не удалось сохранить: '+e.message);
   }
 }
+async function downloadBackup(){
+  const button=$('backupBtn');
+  button.disabled=true;
+  const oldText=button.textContent;
+  button.textContent='Готовим копию…';
+  try{
+    const response=await fetch('/api/export',{headers:{'Authorization':authHeader()}});
+    if(!response.ok){
+      let message='Не удалось скачать резервную копию';
+      try{const data=await response.json();message=data.detail||message}catch(e){}
+      throw new Error(message);
+    }
+    const blob=await response.blob();
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');
+    link.href=url;
+    link.download='shift-2-2-backup-'+localISO(new Date())+'.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('Резервная копия подготовлена');
+  }catch(e){
+    toast('Ошибка резервного копирования: '+e.message);
+  }finally{
+    button.disabled=false;
+    button.textContent=oldText;
+  }
+}
+$('backupBtn').onclick=downloadBackup;
+
 $('settingsBtn').onclick=openSettings;
 $('settingsSave').onclick=saveSettings;
 $('settingsCancel').onclick=()=>{$('modal').style.display='none'};
