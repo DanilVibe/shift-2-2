@@ -90,4 +90,4 @@ Bug reports and focused pull requests are welcome. Please do not include private
 
 ## License
 
-No license has been selected yet. Until a license is added, standard copyright restrictions apply and reuse is not automatically permitted.
+This project is licensed under the [MIT License](LICENSE). You may use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, subject to the license terms.
