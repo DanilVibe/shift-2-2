@@ -389,6 +389,7 @@ function toast(msg){
 }
 
 const fmt=n=>String(Math.round(n*100)/100).replace('.',',');
+const escHtml=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 let presets=null, pd=null, rate=1792;
 const rub=n=>Math.round(n).toLocaleString('ru-RU')+' ₽';
 const pad=n=>String(n).padStart(2,'0');
@@ -508,7 +509,7 @@ function calc(){
 }
 function drawProd(){
   $('presetRow').innerHTML=Object.entries(presets).filter(([k,v])=>!v.manual)
-    .map(([k,v])=>`<button data-p="${k}" class="${!pd.manual&&pd.preset===k?'on':''}">${v.name}</button>`).join('');
+    .map(([k,v])=>`<button data-p="${escHtml(k)}" class="${!pd.manual&&pd.preset===k?'on':''}">${escHtml(v.name)}</button>`).join('');
   document.querySelectorAll('#presetRow [data-p]').forEach(b=>b.onclick=()=>{
     const k=b.dataset.p; pd.manual=false;
     if(pd.preset!==k){pd.preset=k;pd.plan=presets[k].plan;pd.pallets={}}
@@ -517,7 +518,7 @@ function drawProd(){
   if(pd.manual||!pd.preset){f.innerHTML=''}
   else{
     f.innerHTML=`<div class="field"><span>План смены, кг</span><input id="inPlan" type="number" inputmode="decimal" value="${pd.plan}"></div>`
-     +presets[pd.preset].items.map(i=>`<div class="field"><span>${i.name}<br><small>${i.kg} кг в поддоне</small></span><input data-i="${i.key}" type="number" inputmode="decimal" placeholder="Поддонов" value="${pd.pallets[i.key]||''}"></div>`).join('');
+     +presets[pd.preset].items.map(i=>`<div class="field"><span>${escHtml(i.name)}<br><small>${i.kg} кг в поддоне</small></span><input data-i="${escHtml(i.key)}" type="number" inputmode="decimal" placeholder="Поддонов" value="${pd.pallets[i.key]||''}"></div>`).join('');
     $('inPlan').oninput=e=>{pd.plan=parseFloat(e.target.value)||0;upd(true)};
     f.querySelectorAll('[data-i]').forEach(inp=>inp.oninput=()=>{pd.pallets[inp.dataset.i]=parseFloat(inp.value)||0;upd(true)});
   }
@@ -686,14 +687,14 @@ function renderCycleEditor(){
 function renderProductsEditor(){
   $('productsList').innerHTML=settingsState.products.map((p,pi)=>`
     <div class="product-card" data-pi="${pi}">
-      <input data-f="name" placeholder="Название продукта" value="${p.name.replace(/"/g,'&quot;')}">
+      <input data-f="name" placeholder="Название продукта" value="${escHtml(p.name)}">
       <div class="row2">
         <input data-f="plan" type="number" inputmode="decimal" placeholder="План, кг" value="${p.plan||''}">
         <input data-f="points" type="number" inputmode="decimal" placeholder="Баллов за план" value="${p.points||''}">
       </div>
       ${p.items.map((it,ii)=>`
         <div class="item-row" data-ii="${ii}">
-          <input data-if="name" placeholder="Компонент" value="${it.name.replace(/"/g,'&quot;')}">
+          <input data-if="name" placeholder="Компонент" value="${escHtml(it.name)}">
           <input data-if="kg" type="number" inputmode="decimal" placeholder="кг/поддон" value="${it.kg||''}" style="max-width:90px">
           <button data-rmitem="${ii}">×</button>
         </div>`).join('')}
