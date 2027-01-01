@@ -374,6 +374,41 @@ def test_login_code_can_only_be_consumed_once(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
+def test_expired_login_code_cannot_create_session(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from starlette.requests import Request
+
+    db_path = tmp_path / "expired-login-code.sqlite"
+    monkeypatch.setattr(shift, "USE_PG", False)
+    monkeypatch.setattr(shift, "DB_PATH", str(db_path))
+    monkeypatch.setattr(shift, "pool", None)
+    monkeypatch.setattr(shift, "ACTIVE_PG", False)
+    monkeypatch.setattr(shift, "_login_attempts", shift.defaultdict(shift.deque))
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/session",
+        "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80),
+        "scheme": "http", "query_string": b"",
+    })
+
+    async def scenario():
+        await shift.init_db()
+        expired = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        async with shift.get_db() as db:
+            await db.run(
+                "INSERT INTO login_codes(code, user_id, expires_at) VALUES(?,?,?)",
+                "EXPIRED1", 777009, expired,
+            )
+            await db.commit()
+        with pytest.raises(shift.HTTPException) as exc:
+            await shift.create_session(shift.LoginRequest(code="EXPIRED1"), request)
+        assert exc.value.status_code == 400
+        async with shift.get_db() as db:
+            sessions = await db.fetch("SELECT token FROM sessions WHERE user_id=?", 777009)
+        assert sessions == []
+
+    asyncio.run(scenario())
+
+
 def test_expired_session_is_rejected_and_deleted(monkeypatch, tmp_path):
     from datetime import datetime, timedelta, timezone
 
