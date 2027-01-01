@@ -9,6 +9,8 @@ A Telegram-first shift calendar and earnings tracker built with FastAPI, aiogram
 - Generates a repeating work schedule from a configurable cycle (day, night, recovery, and day off).
 - Lets a user override individual dates and record extra day or night shifts.
 - Tracks production presets, pallet counts, kilograms, and points.
+- Saves a snapshot of the production preset with each production record, so later preset edits do not rewrite historical calculations.
+- Saves schedule and product settings together in one database transaction.
 - Calculates estimated earnings from points and a configurable rate.
 - Stores monthly earnings goals and shows progress.
 - Provides monthly and yearly summaries.
@@ -71,8 +73,9 @@ Never paste database URLs, bot tokens, session tokens, or private user records i
 ## Security notes
 
 - Telegram Web App requests are authenticated by validating Telegram's signed `initData`.
-- One-time login codes expire and can be used once.
-- Login attempts are rate-limited per client IP in process memory.
+- One-time login codes expire after 10 minutes and are consumed atomically; each resulting session expires after 90 days.
+- Telegram Web App `initData` is rejected if its timestamp is stale or materially in the future.
+- Login attempts are rate-limited per client IP in process memory. The in-memory limit resets when the process restarts.
 - Use HTTPS in production and keep all credentials in the hosting provider's secret environment variables.
 
 ## Development
